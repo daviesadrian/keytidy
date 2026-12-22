@@ -1,0 +1,37 @@
+{
+  "name": "keytidy",
+  "version": "1.0.0",
+  "description": "Tidy your saved passwords on your own computer. Free, open source, works offline.",
+  "license": "MIT",
+  "author": "Campfire Labs Ltd (https://campfirelabs.co.uk)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/daviesadrian/keytidy.git"
+  },
+  "bugs": "https://github.com/daviesadrian/keytidy/issues",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "build:offline": "bun scripts/build-offline.ts",
+    "verify:offline": "bun scripts/verify-offline.ts",
+    "check": "bun run typecheck && bun run lint && bun test && bun run build:offline && bun run verify:offline"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tldts": "7.6.10"
+  },
+  "devDependencies": {
+    "@eslint/js": "9",
+    "@types/bun": "^1.2.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "eslint": "9",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.77.0"
+  }
+}

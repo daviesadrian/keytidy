@@ -1,0 +1,12 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+.cache/
+*.log
+.DS_Store
+
+# Never commit real password exports or test vaults containing live credentials
+*.1pux
+*.csv
+*.opvault
+!packages/core/tests/fixtures/**

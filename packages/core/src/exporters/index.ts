@@ -1,0 +1,531 @@
+import type { ClassifiedItem, DecisionRecord, VaultItem } from "../types";
+import { neededToArchive } from "../triage/safeBin";
+import { isSafeHttpUrl } from "../utils/hash";
+
+function escapeCsvCell(value: string): string {
+  const safe = value ?? "";
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function sanitizeShellComment(value: string): string {
+  // Control characters are the point here: a line break in a title would end the comment. The rest are marks that
+  // change which way text runs, which could make a title look like something it isn't.
+  // eslint-disable-next-line no-control-regex
+  return value.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]+/g, " ").trim();
+}
+
+/**
+ * POSIX single-quote shell escaping (stripping NUL bytes) so untrusted vault titles
+ * or IDs can never inject commands into the generated 1Password CLI script.
+ */
+export function shellQuote(value: string): string {
+  const noNull = value.replace(/\0/g, "");
+  return `'${noNull.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * Serialise decisions for local browser auto-save.
+ * Strictly stores item IDs and triage choices, never raw passwords or TOTP secrets.
+ */
+export function serializeDecisions(decisions: Record<string, DecisionRecord>): string {
+  const clean: Record<string, DecisionRecord> = {};
+  for (const [id, rec] of Object.entries(decisions)) {
+    if (!rec || rec.action === "keep") continue;
+    clean[id] = {
+      action: rec.action,
+      ...(rec.targetVault !== undefined ? { targetVault: rec.targetVault } : {}),
+      ...(rec.closedConfirmed ? { closedConfirmed: true } : {}),
+      ...(rec.action === "bin" && rec.withFiles ? { withFiles: rec.withFiles } : {}),
+    };
+  }
+  return JSON.stringify(clean);
+}
+
+const VALID_ACTIONS = new Set(["keep", "move", "close_first", "bin"]);
+
+/**
+ * Safely hydrates saved decision IDs from localStorage, rejecting invalid shapes
+ * and prototype-pollution keys (`__proto__`, `constructor`, `prototype`).
+ */
+export function parseStoredDecisions(rawJson: string): Record<string, DecisionRecord> {
+  const out: Record<string, DecisionRecord> = {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return out;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return out;
+
+  for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    if (!val || typeof val !== "object" || Array.isArray(val)) continue;
+    const rec = val as Record<string, unknown>;
+    if (typeof rec.action !== "string" || !VALID_ACTIONS.has(rec.action)) continue;
+    out[key] = {
+      action: rec.action as DecisionRecord["action"],
+      ...(typeof rec.targetVault === "string" ? { targetVault: rec.targetVault.slice(0, 120) } : {}),
+      ...(typeof rec.closedConfirmed === "boolean" ? { closedConfirmed: rec.closedConfirmed } : {}),
+      ...(Array.isArray(rec.withFiles) ? { withFiles: rec.withFiles.map(String) } : {}),
+    };
+  }
+  return out;
+}
+
+/**
+ * Exports a clean Chrome or Apple Passwords CSV excluding items marked Bin.
+ * Every cell goes out exactly as it came in, because these files are for password managers. That includes
+ * anything a spreadsheet would run as a formula, which is why people are told not to open them in one.
+ */
+export function exportCleanCsv(
+  items: VaultItem[],
+  decisions: Record<string, DecisionRecord>,
+  format: "chrome" | "apple",
+): { csv: string; keptCount: number; binnedCount: number; skippedTotpWarning: boolean } {
+  const kept: VaultItem[] = [];
+  let binnedCount = 0;
+
+  for (const item of items) {
+    const action = decisions[item.id]?.action ?? "keep";
+    if (action === "bin") {
+      binnedCount++;
+      continue;
+    }
+    kept.push(item);
+  }
+
+  const lines: string[] = [];
+  let skippedTotpWarning = false;
+
+  if (format === "apple") {
+    lines.push("Title,URL,Username,Password,Notes,OTPAuth");
+    for (const item of kept) {
+      const targetVault = decisions[item.id]?.targetVault?.trim();
+      const baseNotes = item._fullNotes ?? item.notesPreview;
+      const noteParts = [targetVault ? `[Move to: ${targetVault}]` : "", baseNotes].filter(Boolean);
+      lines.push(
+        [
+          item.title,
+          item.url,
+          item.username,
+          item._secretPassword ?? "",
+          noteParts.join("\n"),
+          item._secretTotp ?? "",
+        ]
+          .map(escapeCsvCell)
+          .join(","),
+      );
+    }
+  } else {
+    lines.push("name,url,username,password,note");
+    for (const item of kept) {
+      if (item.hasTotp) skippedTotpWarning = true;
+      const targetVault = decisions[item.id]?.targetVault?.trim();
+      const baseNotes = item._fullNotes ?? item.notesPreview;
+      const noteParts = [targetVault ? `[Move to: ${targetVault}]` : "", baseNotes].filter(Boolean);
+      lines.push(
+        [
+          item.title,
+          item.url,
+          item.username,
+          item._secretPassword ?? "",
+          noteParts.join("\n"),
+        ]
+          .map(escapeCsvCell)
+          .join(","),
+      );
+    }
+  }
+
+  return {
+    csv: lines.join("\n") + "\n",
+    keptCount: kept.length,
+    binnedCount,
+    skippedTotpWarning,
+  };
+}
+
+/**
+ * Exports an unencrypted Bitwarden JSON file. Items that came from a Bitwarden JSON
+ * go back exactly as they were, cards and notes included. Logins from anywhere else
+ * carry a name, one web address, username, password, notes, 2FA code and folder.
+ */
+export function exportBitwardenJson(
+  items: VaultItem[],
+  decisions: Record<string, DecisionRecord>,
+  existingFolders: { id: string; name: string }[] = [],
+  passthroughItems: Record<string, unknown>[] = [],
+  collections: Record<string, unknown>[] = [],
+): { json: string; keptCount: number; binnedCount: number; totpPreservedCount: number; passthroughCount: number } {
+  // Every folder stays, even two with the same name, because the logins inside point at its id
+  const folders = new Map(existingFolders.map((f) => [f.id, { id: f.id, name: f.name }]));
+
+  const ensureFolderId = (name: string): string => {
+    const key = name.trim().toLowerCase();
+    for (const f of folders.values()) if (f.name.trim().toLowerCase() === key) return f.id;
+    const id = `kt-folder-${folders.size + 1}-${key.replace(/[^a-z0-9]+/g, "-")}`;
+    folders.set(id, { id, name: name.trim() });
+    return id;
+  };
+
+  const outItems: Record<string, unknown>[] = [];
+  let binnedCount = 0;
+  let totpPreservedCount = 0;
+
+  for (const item of items) {
+    const dec = decisions[item.id];
+    const action = dec?.action ?? "keep";
+    if (action === "bin") {
+      binnedCount++;
+      continue;
+    }
+
+    if (item.hasTotp) totpPreservedCount++;
+
+    const targetVault = dec?.targetVault?.trim();
+    const movedFolderId = action === "move" && targetVault ? ensureFolderId(targetVault) : undefined;
+
+    if (item._rawBitwardenItem) {
+      const cloned: Record<string, unknown> = { ...item._rawBitwardenItem };
+      if (movedFolderId) cloned.folderId = movedFolderId;
+      outItems.push(cloned);
+    } else {
+      const fullNotes = item._fullNotes ?? item.notesPreview;
+      outItems.push({
+        id: item.sourceItemId ?? item.id,
+        folderId: movedFolderId ?? (item._folder ? ensureFolderId(item._folder) : null),
+        type: 1,
+        name: item.title,
+        notes: fullNotes || null,
+        login: {
+          uris: item.url ? [{ match: null, uri: item.url }] : [],
+          username: item.username || null,
+          password: item._secretPassword ?? null,
+          totp: item._secretTotp ?? null,
+        },
+      });
+    }
+  }
+
+  // Re-append preserved non-login Bitwarden items (cards, identities, secure notes) unchanged
+  for (const passthrough of passthroughItems) {
+    outItems.push(passthrough);
+  }
+
+  const payload = {
+    encrypted: false,
+    folders: Array.from(folders.values()),
+    ...(collections.length > 0 ? { collections } : {}),
+    items: outItems,
+  };
+
+  return {
+    json: JSON.stringify(payload, null, 2) + "\n",
+    keptCount: outItems.length - passthroughItems.length,
+    binnedCount,
+    totpPreservedCount,
+    passthroughCount: passthroughItems.length,
+  };
+}
+
+/** A title as plain text on one line, safe to print from the script. */
+function shellLabel(item: VaultItem): string {
+  const who = [item.username.trim(), item.updatedAt && `updated ${item.updatedAt.slice(0, 10)}`].filter(Boolean).join(", ");
+  return shellQuote(sanitizeShellComment(who ? `${item.title} (${who})` : item.title));
+}
+
+const contentsOf = (i: VaultItem) =>
+  JSON.stringify([i.url, i._moreUrls, i.username, i._secretPassword, i._secretTotp, i._fullNotes, i._extras]);
+
+/** The row that shows what 1Password holds now, when an item is in several exports. Nothing if the dates can't settle it. */
+function latestRow(rows: VaultItem[]): VaultItem | undefined {
+  const newest = rows.map((r) => r.updatedAt ?? "").sort().at(-1);
+  const latest = rows.every((r) => r.updatedAt) ? rows.filter((r) => r.updatedAt === newest) : rows;
+  return new Set(latest.map(contentsOf)).size === 1 ? latest.at(-1) : undefined;
+}
+
+/**
+ * Writes a 1Password command line (`op`) script that previews by default.
+ * - Only 1Password `.1pux` logins, so a Chrome or Bitwarden login never touches 1Password.
+ * - An item that's in two exports is still one item, so it's left alone if either row is being kept.
+ * - When it's in two exports, only the newest counts as what 1Password holds now.
+ * - Never archives a login when the only copy being kept is in another app or an older export, or has since gone.
+ * - Checks 1Password is reachable and every vault exists before changing anything.
+ * - Carries on past a login that fails, then lists each one that did.
+ * - Uses `--flag=value` and `--` so a title can never be read as an option.
+ * - Uses `op item delete --archive` (1Password's Archive, restore any time), never a delete.
+ * - Holds no passwords or 2FA codes.
+ */
+export function exportOnePasswordCliScript(
+  items: VaultItem[],
+  decisions: Record<string, DecisionRecord>,
+): { script: string; moveCount: number; archiveCount: number; leftOut: string[] } {
+  const isSample = items.some((i) => i.source === "sample");
+  const actionFor = (item: VaultItem) => decisions[item.id]?.action ?? "keep";
+
+  const moves: { item: VaultItem; targetVault: string }[] = [];
+  /** `needs` is lists of ids. 1Password has to have at least one from each before this can go. */
+  const archives: { item: VaultItem; needs: string[][] }[] = [];
+  const left = { otherApp: 0, noId: 0, sameItemKept: 0, keptElsewhere: 0, noVault: 0, twoVaults: 0 };
+
+  // One entry for each item in 1Password, however many of the exports it's in
+  const rowsById = new Map<string, VaultItem[]>();
+  const keptIn1Password: VaultItem[] = [];
+  const keptElsewhere: VaultItem[] = [];
+  for (const item of items) {
+    const is1Password = item.source === "1password_1pux" || isSample;
+    const changes = ["move", "bin"].includes(actionFor(item));
+    const id = isSample ? item.id : item.sourceItemId;
+    if (!(is1Password && id) && actionFor(item) !== "bin") keptElsewhere.push(item);
+    if (!is1Password) left.otherApp += Number(changes);
+    else if (!id) left.noId += Number(changes);
+    else rowsById.set(id, [...(rowsById.get(id) ?? []), item]);
+  }
+
+  for (const rows of rowsById.values()) {
+    const kept = rows.filter((row) => actionFor(row) !== "bin");
+    if (kept.length === 0) continue;
+    const now = latestRow(rows);
+    if (now) keptIn1Password.push(now);
+    keptElsewhere.push(...kept.filter((row) => !now || contentsOf(row) !== contentsOf(now)));
+  }
+
+  for (const rows of rowsById.values()) {
+    const actions = new Set(rows.map(actionFor));
+    if (!actions.has("move") && !actions.has("bin")) continue;
+    const item = latestRow(rows) ?? rows.at(-1)!;
+    if (actions.has("keep") || actions.has("close_first")) left.sameItemKept++;
+    else if (actions.has("move")) {
+      const marked = rows.filter((r) => actionFor(r) === "move");
+      const targets = [...new Set(marked.map((r) => decisions[r.id]?.targetVault?.trim() ?? ""))].filter(Boolean);
+      if (targets.length === 1) moves.push({ item, targetVault: targets[0]! });
+      else if (targets.length === 0) left.noVault++;
+      else left.twoVaults++;
+    } else {
+      const needs = isSample ? [] : rows.map((row) => neededToArchive(row, keptIn1Password, keptElsewhere));
+      if (needs.some((n) => n === null)) left.keptElsewhere++;
+      else archives.push({ item, needs: needs.flatMap((n) => n ?? []).map((any) => any.map((kept) => kept.sourceItemId!)) });
+    }
+  }
+
+  const leftOut = [
+    left.otherApp > 0 && `Left out ${left.otherApp} that did not come from a 1Password .1pux file. Use a clean file for those.`,
+    left.sameItemKept > 0 && `Left ${left.sameItemKept} alone, because you are keeping the same 1Password item from another export.`,
+    left.keptElsewhere > 0 &&
+      `Left ${left.keptElsewhere} in 1Password, because the copy you are keeping is in another app or an older export, and 1Password has no exact match for it now. Add that one to 1Password first, then archive the old one there.`,
+    left.noVault > 0 && `Left out ${left.noVault} marked Move with no vault name.`,
+    left.twoVaults > 0 && `Left out ${left.twoVaults} marked Move to two different vaults.`,
+    left.noId > 0 && `Left out ${left.noId} that 1Password gave no ID for.`,
+  ].filter((line): line is string => Boolean(line));
+
+  const vaults = [...new Set(moves.map((m) => m.targetVault))];
+  const lines: string[] = [
+    "#!/usr/bin/env bash",
+    "# Keytidy by Campfire Labs. 1Password clean up plan",
+    "#",
+    "#   1. Shows you the list and changes nothing, unless you add --apply.",
+    "#   2. Binned logins go to 1Password's Archive, where you can restore them any time.",
+    "#   3. If a login fails, it carries on and lists it at the end.",
+    "#   4. There are no passwords or 2FA codes in here.",
+    "",
+    "set -uo pipefail",
+    "",
+    "APPLY=0",
+    'if [[ "${1:-}" == "--apply" ]]; then',
+    ...(isSample ? ['  echo "This plan is for the made up sample, so there is nothing to apply."', "  exit 1"] : ["  APPLY=1"]),
+    "fi",
+    "WORKED=0",
+    "FAILED=0",
+    'FAILED_LIST=""',
+    "MISSING=0",
+    "",
+    "# run_cmd <what it is> <command...>",
+    "run_cmd() {",
+    '  local label="$1"',
+    "  shift",
+    '  if [[ "$APPLY" -eq 0 ]]; then',
+    "    printf '[PREVIEW] %s\\n         ' \"$label\"",
+    "    printf ' %q' \"$@\"",
+    "    printf '\\n'",
+    '  elif "$@" </dev/null >/dev/null; then',
+    "    WORKED=$((WORKED + 1))",
+    "    printf 'Done    %s\\n' \"$label\"",
+    "  else",
+    "    FAILED=$((FAILED + 1))",
+    "    FAILED_LIST=\"${FAILED_LIST}  ${label}\"$'\\n'",
+    "    printf 'FAILED  %s\\n' \"$label\"",
+    "  fi",
+    "}",
+    "",
+    "# is_there <id...>  Whether 1Password still has at least one of these",
+    "is_there() {",
+    "  local id",
+    '  for id in "$@"; do',
+    '    [[ "$LIVE_ITEMS" == *"\\"${id}\\""* ]] && return 0',
+    "  done",
+    "  return 1",
+    "}",
+    "",
+    "need_vault() {",
+    '  if ! op vault get -- "$1" </dev/null >/dev/null 2>&1; then',
+    "    printf 'There is no vault called \"%s\" in 1Password. Make it there first, then run this again.\\n' \"$1\"",
+    "    MISSING=1",
+    "  fi",
+    "}",
+    "",
+    "if ! command -v op >/dev/null 2>&1; then",
+    '  echo "1Password\'s command line tool (op) is not installed. See https://developer.1password.com/docs/cli/"',
+    "  exit 1",
+    "fi",
+    'LIVE_ITEMS=""',
+    'if ! op vault list </dev/null >/dev/null || ! LIVE_ITEMS="$(op item list --format=json </dev/null)"; then',
+    '  echo "Could not open 1Password. Sign in to op first, then run this again. Nothing has been changed."',
+    "  exit 1",
+    "fi",
+    ...vaults.map((v) => `need_vault ${shellQuote(v)}`),
+    'if [[ "$APPLY" -eq 1 && "$MISSING" -eq 1 ]]; then',
+    '  echo "Nothing has been changed."',
+    "  exit 1",
+    "fi",
+    "",
+    `echo "Moves: ${moves.length}. To the Archive: ${archives.length}."`,
+  ];
+
+  for (const line of leftOut) lines.push(`echo ${shellQuote(line)}`);
+
+  lines.push(
+    'if [[ "$APPLY" -eq 0 ]]; then',
+    '  echo "This is a preview. Nothing changes until you run it again with --apply."',
+    "fi",
+    "",
+  );
+
+  if (moves.length > 0) {
+    lines.push("# Moves to another vault");
+    for (const { item, targetVault } of moves) {
+      lines.push(
+        `run_cmd ${shellLabel(item)} op item move --current-vault=${shellQuote(item.vaultOrFolder)} --destination-vault=${shellQuote(targetVault)} -- ${shellQuote(item.sourceItemId ?? item.title)}`,
+      );
+    }
+    lines.push("");
+  }
+
+  if (archives.length > 0) {
+    lines.push("# To 1Password's Archive (restore any time)");
+    for (const { item, needs } of archives) {
+      const archive = `run_cmd ${shellLabel(item)} op item delete --vault=${shellQuote(item.vaultOrFolder)} --archive -- ${shellQuote(item.sourceItemId ?? item.title)}`;
+      if (needs.length === 0) lines.push(archive);
+      else {
+        lines.push(
+          `if ${needs.map((ids) => `is_there ${ids.map(shellQuote).join(" ")}`).join(" && ")}; then`,
+          `  ${archive}`,
+          "else",
+          `  printf 'Left alone, because a login you are keeping is no longer in 1Password: %s\\n' ${shellLabel(item)}`,
+          "fi",
+        );
+      }
+    }
+    lines.push("");
+  }
+
+  lines.push(
+    'if [[ "$APPLY" -eq 1 ]]; then',
+    '  echo "Worked: $WORKED. Failed: $FAILED."',
+    '  if [[ "$FAILED" -gt 0 ]]; then',
+    '    echo "Check these in 1Password yourself:"',
+    "    printf '%s' \"$FAILED_LIST\"",
+    '    echo "If you run this again, the ones that worked will show as failed, because they have already moved."',
+    "    exit 1",
+    "  fi",
+    "fi",
+  );
+
+  return {
+    script: lines.join("\n") + "\n",
+    moveCount: moves.length,
+    archiveCount: archives.length,
+    leftOut,
+  };
+}
+
+/**
+ * Generates a clean, self-contained printable/offline HTML checklist of every account
+ * marked "Close Account First" with direct deletion links, strict CSP, and checkboxes.
+ */
+export function exportCloseFirstChecklistHtml(
+  classified: ClassifiedItem[],
+  decisions: Record<string, DecisionRecord>,
+): { html: string; count: number } {
+  const closeItems = classified.filter((ci) => decisions[ci.item.id]?.action === "close_first");
+
+  const rows = closeItems
+    .map((ci) => {
+      const done = Boolean(decisions[ci.item.id]?.closedConfirmed);
+      const guide = ci.closure;
+      const safeUrl = guide?.url && isSafeHttpUrl(guide.url) ? guide.url : "";
+      const difficulty = guide ? guide.difficulty.toUpperCase() : "CHECK SITE";
+      const note = guide?.notes ?? "Sign in directly on the official website and check Account or Privacy settings.";
+      return `
+      <tr>
+        <td><input type="checkbox" ${done ? "checked" : ""} /></td>
+        <td><strong>${escapeHtml(ci.item.title)}</strong><br/><span class="muted">${escapeHtml(ci.item.canonicalDomain || ci.item.url)}</span></td>
+        <td>${escapeHtml(ci.item.username || "None")}</td>
+        <td><span class="badge badge-${escapeHtml(guide?.difficulty ?? "medium")}">${escapeHtml(difficulty)}</span></td>
+        <td>${safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Open official closure page</a>` : "Open site settings directly"}<br/><span class="muted">${escapeHtml(note)}</span></td>
+      </tr>`;
+    })
+    .join("\n");
+
+  const html = `<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';" />
+  <title>Accounts to close first (Keytidy)</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #FAF9F5; color: #10231A; margin: 0; padding: 32px 20px; line-height: 1.5; }
+    .wrap { max-width: 960px; margin: 0 auto; background: #FFFFFF; border: 1px solid rgba(16,35,26,0.12); border-radius: 18px; padding: 28px; }
+    h1 { margin: 0 0 8px; font-size: 26px; letter-spacing: -0.02em; }
+    p.lead { margin: 0 0 24px; color: #516359; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 12px 10px; border-bottom: 1px solid rgba(16,35,26,0.09); vertical-align: top; }
+    th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: #516359; }
+    a { color: #245C42; font-weight: 600; }
+    .muted { color: #516359; font-size: 12.5px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+    .badge-easy { background: #E3F5E8; color: #1B6B3A; }
+    .badge-medium, .badge-limited { background: #FEF3DC; color: #9A5B00; }
+    .badge-hard, .badge-impossible { background: #FDE8EC; color: #A61D3D; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Close Accounts First Checklist (${closeItems.length})</h1>
+    <p class="lead">Generated offline by Keytidy by Campfire Labs. Close each account on the company's own website first, then delete the saved login from your password manager.</p>
+    <table>
+      <thead>
+        <tr><th>Done</th><th>Account</th><th>Username</th><th>Effort</th><th>Official Closure Link</th></tr>
+      </thead>
+      <tbody>
+        ${rows || '<tr><td colspan="5">No accounts marked Close Account First yet.</td></tr>'}
+      </tbody>
+    </table>
+  </div>
+</body>
+</html>`;
+
+  return { html, count: closeItems.length };
+}

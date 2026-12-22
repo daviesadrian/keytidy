@@ -1,0 +1,199 @@
+import { getDomain } from "tldts";
+
+export const PERSONAL_EMAIL_DOMAINS = new Set([
+  "example.com", // reserved for examples, used by the demo
+  "gmail.com",
+  "googlemail.com",
+  "icloud.com",
+  "me.com",
+  "mac.com",
+  "outlook.com",
+  "outlook.co.uk",
+  "hotmail.com",
+  "hotmail.co.uk",
+  "live.com",
+  "live.co.uk",
+  "msn.com",
+  "yahoo.com",
+  "yahoo.co.uk",
+  "ymail.com",
+  "proton.me",
+  "protonmail.com",
+  "pm.me",
+  "fastmail.com",
+  "fastmail.co.uk",
+  "hey.com",
+  "btinternet.com",
+  "btopenworld.com",
+  "sky.com",
+  "virginmedia.com",
+  "talktalk.net",
+  "tiscali.co.uk",
+  "ntlworld.com",
+  "blueyonder.co.uk",
+  "aol.com",
+  "aol.co.uk",
+  "gmx.com",
+  "gmx.co.uk",
+  "zoho.com",
+  "tuta.io",
+  "tutanota.com",
+  "duck.com",
+]);
+
+// Each one has to be a whole part of the path, so /join is a sign up page and /joinery-courses isn't.
+const JUNK_PATH_PATTERNS: { re: RegExp; reason: string }[] = [
+  { re: /\/(sign-?up|register|registration|create-?account|join|onboard(ing)?)(?=[/.]|$)/i, reason: "Sign up page" },
+  {
+    re: /\/((password-?)?reset(-?password)?|forgot(ten)?(-?password)?|recover(y|-?password)?|(lost|set|new)-?password)(?=[/.]|$)/i,
+    reason: "Password reset page",
+  },
+  { re: /\/(verify(-?email)?|confirm-?email|activate|magic-?link|callback)(?=[/.]|$)/i, reason: "One time link" },
+  { re: /\/(log-?out|sign-?out|logged-?out|session-?expired)(?=[/.]|$)/i, reason: "Sign out page" },
+];
+
+/** How password managers write down a phone app instead of a website. */
+const APP_ADDRESS = /^(android|androidapp|iosapp):\/\//i;
+
+export function isIpHost(host: string): boolean {
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return true;
+  if (host.startsWith("[") && host.endsWith("]")) return true;
+  return false;
+}
+
+export function extractHost(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  if (APP_ADDRESS.test(trimmed)) {
+    // android://key@uk.co.shop.app becomes app.shop.co.uk, so it groups with the shop's website
+    const name = trimmed.replace(APP_ADDRESS, "").replace(/\/.*$/, "").split("@").pop() ?? "";
+    return name.split(".").filter(Boolean).reverse().join(".").toLowerCase();
+  }
+  const withProto = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withProto);
+    return parsed.hostname.toLowerCase().replace(/\.$/, "");
+  } catch {
+    const cleaned = trimmed
+      .replace(/^[a-z]+:\/\//i, "")
+      .replace(/\/.*$/, "")
+      .replace(/:\d+$/, "")
+      .toLowerCase();
+    return cleaned;
+  }
+}
+
+const DOMAIN_ALIASES: Record<string, string> = {
+  "chatgpt.com": "openai.com",
+  "twitter.com": "x.com",
+  "googlemail.com": "gmail.com",
+};
+
+function siteOf(host: string): string {
+  if (host === "localhost" || isIpHost(host)) return host;
+  const plain = host.replace(/^www\./, "");
+  return getDomain(plain, { allowPrivateDomains: true }) ?? plain;
+}
+
+/**
+ * The website a login belongs to, such as amazon.co.uk. It uses the Public Suffix List that browsers use, so
+ * two companies on .com.hk, or two shops on the same shop builder, are never taken for one.
+ */
+export function getCanonicalDomain(rawUrl: string): string {
+  const host = extractHost(rawUrl);
+  if (!host) return "";
+  const site = siteOf(host);
+  return DOMAIN_ALIASES[site] ?? site;
+}
+
+/** Names companies put in front of their own address for signing in. */
+const SIGN_IN_PREFIXES = new Set(["www", "m", "mobile", "login", "signin", "sign-in", "auth", "accounts", "account", "secure"]);
+
+/**
+ * The exact place a login is used, which is stricter than the website. team-a.slack.com and team-b.slack.com are
+ * the same website but two different logins, and so are two apps on localhost.
+ */
+export function sameLoginHost(rawUrl: string): string {
+  const url = rawUrl.trim();
+  const host = extractHost(url);
+  if (!host) return "";
+  const app = APP_ADDRESS.exec(url);
+  if (app) return `${app[1]!.toLowerCase()}:${host}`;
+  const site = siteOf(host);
+  let name = host;
+  while (name.length > site.length && SIGN_IN_PREFIXES.has(name.split(".")[0]!)) name = name.slice(name.indexOf(".") + 1);
+  try {
+    const { port } = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`);
+    if (port) name += `:${port}`;
+  } catch {
+    /* no port to read */
+  }
+  return name;
+}
+
+export function extractEmailDomain(username: string): string {
+  const cleaned = username.trim().toLowerCase();
+  const at = cleaned.lastIndexOf("@");
+  if (at <= 0 || at === cleaned.length - 1) return "";
+  const domain = cleaned.slice(at + 1).replace(/[>\s]+$/, "");
+  if (!domain.includes(".")) return "";
+  return domain;
+}
+
+export function detectJunkReasons(url: string, username: string, title: string): string[] {
+  const reasons: string[] = [];
+  const trimmedUrl = url.trim();
+  const host = extractHost(trimmedUrl);
+
+  if (!trimmedUrl && !username.trim()) {
+    reasons.push("Missing website and username");
+    return reasons;
+  }
+
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".lan") ||
+    host.endsWith(".test") ||
+    host === "127.0.0.1" ||
+    host === "0.0.0.0" ||
+    /^192\.168\./.test(host) ||
+    /^10\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+  ) {
+    reasons.push("Local or private network address");
+  } else if (/(^|\.)(staging|dev|test|qa|sandbox|preview|ngrok|trycloudflare)\./i.test(host) && !/^(staging|dev|test|qa|sandbox|preview)\./.test(siteOf(host))) {
+    // dev.to and test.com are real websites, so only the part in front of the website counts
+    reasons.push("Staging or test site");
+  }
+
+  if (trimmedUrl) {
+    try {
+      const withProto = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmedUrl) ? trimmedUrl : `https://${trimmedUrl}`;
+      const u = new URL(withProto);
+      for (const pattern of JUNK_PATH_PATTERNS) {
+        if (pattern.re.test(u.pathname)) {
+          reasons.push(pattern.reason);
+          break;
+        }
+      }
+      if (u.port && !["80", "443"].includes(u.port)) {
+        reasons.push(`Unusual address (port ${u.port})`);
+      }
+    } catch {
+      if (!host) reasons.push("Broken or unreadable URL");
+    }
+  }
+
+  if (!username.trim() && /^(untitled|login|password|saved password)$/i.test(title.trim())) {
+    reasons.push("Blank placeholder entry");
+  }
+
+  return reasons;
+}
+
+export function normalizeUsername(username: string): string {
+  return username.trim().toLowerCase();
+}

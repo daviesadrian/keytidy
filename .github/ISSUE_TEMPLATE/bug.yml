@@ -1,0 +1,29 @@
+name: Something isn't working
+description: Tell us what went wrong
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public. Never paste or attach a real password, export file or screenshot of your logins.** Make up an example that shows the same problem.
+        Found a security problem? Please email hello@campfirelabs.co.uk instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: Which password manager and file type? (for example Bitwarden .json)
+  - type: input
+    id: browser
+    attributes:
+      label: Which browser and computer?
+  - type: checkboxes
+    id: safe
+    attributes:
+      label: Before you send it
+      options:
+        - label: There are no real passwords, codes, emails or export files in this report
+          required: true
