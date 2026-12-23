@@ -1,7 +1,7 @@
 import type { ParseResult, VaultItem } from "../types";
 import { extractEmailDomain, getCanonicalDomain } from "../utils/domain";
-import { stableItemId } from "../utils/hash";
-import { checkCount, readJson } from "../utils/limits";
+import { keyOf, stableItemId } from "../utils/hash";
+import { checkCount, readJson, TooMuchInFile } from "../utils/limits";
 
 interface BitwardenFolder {
   id: string;
@@ -43,7 +43,8 @@ export function parseBitwardenJson(rawText: string, fileName: string): ParseResu
   let parsedRaw: unknown;
   try {
     parsedRaw = readJson(rawText);
-  } catch {
+  } catch (problem) {
+    if (problem instanceof TooMuchInFile) throw problem;
     return {
       source: "bitwarden_json",
       sourceLabel: "Bitwarden",
@@ -94,7 +95,7 @@ export function parseBitwardenJson(rawText: string, fileName: string): ParseResu
       if (f && typeof f === "object" && typeof (f as Record<string, unknown>).id === "string" && typeof (f as Record<string, unknown>).name === "string") {
         const folder = { id: (f as Record<string, unknown>).id as string, name: (f as Record<string, unknown>).name as string };
         folders.push(folder);
-        folderMap.set(folder.id, folder.name);
+        folderMap.set(keyOf(folder.id), folder.name);
       }
     }
   }
@@ -137,7 +138,7 @@ export function parseBitwardenJson(rawText: string, fileName: string): ParseResu
     const name = asString(raw.name);
     const title = (name.trim() && name) || canonicalDomain || username || `Untitled login #${i + 1}`;
     const folderId = asString(raw.folderId);
-    const folderName = folderMap.get(folderId);
+    const folderName = folderMap.get(keyOf(folderId));
     const sourceItemId = asString(raw.id) || undefined;
     const updatedAt = asString(raw.revisionDate) || undefined;
 

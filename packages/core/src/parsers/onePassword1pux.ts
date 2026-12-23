@@ -1,6 +1,6 @@
 import type { ParseResult, VaultItem } from "../types";
 import { extractEmailDomain, getCanonicalDomain } from "../utils/domain";
-import { stableItemId } from "../utils/hash";
+import { distinct, stableItemId } from "../utils/hash";
 import { checkCount, MOST_TEXT, MOST_TEXT_MB, readJson } from "../utils/limits";
 
 const TOO_BIG = `The logins inside come to more than ${MOST_TEXT_MB} MB.`;
@@ -167,7 +167,7 @@ function findExtras(details: Bag | undefined, overview: Bag | undefined, usernam
   const list = (v: unknown) => (Array.isArray(v) ? v.filter(isBag) : []);
 
   const addresses = [overview?.url, ...list(overview?.urls).map((u) => u.url)].map((u) => asStr(u).trim()).filter(Boolean);
-  if (new Set(addresses).size > 1) found.add("more addresses");
+  if (distinct(addresses).length > 1) found.add("more addresses");
   if (!isBlank(overview?.tags)) found.add("tags");
   if (!isBlank(details?.passwordHistory)) found.add("old passwords");
   if (!isBlank(details?.documentAttributes)) found.add("attachments");

@@ -1,6 +1,6 @@
 import type { ImportSource, ParseResult, VaultItem } from "../types";
 import { clip, extractEmailDomain, getCanonicalDomain } from "../utils/domain";
-import { stableItemId } from "../utils/hash";
+import { distinct, keyOf, stableItemId } from "../utils/hash";
 import { checkCount, MOST_COLUMNS, MOST_LOGINS, once } from "../utils/limits";
 
 /**
@@ -79,7 +79,7 @@ function readRows(rawText: string, separator: string, mostRows = Infinity): { ro
 }
 
 function detectCsvSource(headers: string[]): { source: ImportSource; label: string } {
-  const lower = new Set(headers);
+  const lower = new Set(headers.map(keyOf));
   if (lower.has("archived") && lower.has("otpauth")) return { source: "generic_csv", label: "1Password CSV" };
   if (lower.has("otpauth") || (lower.has("title") && lower.has("url") && lower.has("username") && lower.has("password"))) {
     return { source: "apple_csv", label: "Apple Passwords" };
@@ -215,7 +215,7 @@ export function parseCsvExport(rawText: string, fileName: string): ParseResult {
   const { source, label } = detectCsvSource(headers);
   const warnings: string[] = [];
   const items: VaultItem[] = [];
-  const unread = new Set<string>();
+  const unread = new Set<number>(); // which columns
   const unknown = headers.flatMap((h, at) => (KNOWN_COLUMNS.has(h) ? [] : [at]));
   const passwordsAt = headers.flatMap((h, at) => (PASSWORD_COLUMNS.includes(h) ? [at] : []));
   let skippedNonLogins = 0;
@@ -249,21 +249,21 @@ export function parseCsvExport(rawText: string, fileName: string): ParseResult {
     const listed = listAt !== -1 && row[listAt]!.trim() ? readUrlList(row[listAt]!) : [];
     if (listed === null) lost.add(listAt);
     // Some apps put every address in one cell. The first is the main one.
-    const [url = "", ...moreUrls] = new Set([...urls.flatMap(splitAddresses), ...(listed ?? [])]);
+    const [url = "", ...moreUrls] = distinct([...urls.flatMap(splitAddresses), ...(listed ?? [])]);
 
     const email = first(EMAIL_COLUMNS);
     const usernames = cellsUnder(headers, row, USERNAME_COLUMNS).map((c) => c.value);
     const username = usernames[0] ?? email;
     if (!password) noPassword++;
     const fullNotes = [
-      ...new Set(cellsUnder(headers, row, NOTE_COLUMNS).map((c) => c.value)),
-      ...[...new Set(usernames)].filter((u) => u !== username).map((u) => `Other username: ${u}`),
+      ...distinct(cellsUnder(headers, row, NOTE_COLUMNS).map((c) => c.value)),
+      ...distinct(usernames).filter((u) => u !== username).map((u) => `Other username: ${u}`),
       email && email !== username ? `Email: ${email}` : "",
       moreUrls.length > 0 ? `Also used at: ${moreUrls.join(" ")}` : "",
     ]
       .filter(Boolean)
       .join("\n");
-    for (const at of lost) unread.add(headers[at] || "a column with no heading");
+    for (const at of lost) unread.add(at);
     if (/&(amp|lt|gt|quot|#0?39);/i.test(`${username} ${password ?? ""}`)) coded++;
 
     const canonicalDomain = getCanonicalDomain(url);
@@ -304,8 +304,9 @@ export function parseCsvExport(rawText: string, fileName: string): ParseResult {
     );
   }
   if (unread.size > 0) {
-    const named = [...unread].slice(0, 40).map((name) => clip(name, 60));
-    const more = unread.size - named.length;
+    const names = distinct([...unread].map((at) => headers[at] || "a column with no heading"));
+    const named = names.slice(0, 40).map((name) => clip(name, 60));
+    const more = names.length - named.length;
     warnings.push(`"${fileName}" has columns that won't be carried over: ${named.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`);
   }
   if (headers.includes("login_uri")) {

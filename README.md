@@ -139,7 +139,7 @@ So you can take a break and come back, your browser remembers the choices you've
 
 Your choices only come back for the same files, so a newer export starts fresh. If you had several open when you binned something, add all of them again before you bin anything else. Until you do, that login goes back to Keep, because the copy you were keeping might be in the missing one. If you carry on without it, you'll need to choose those again.
 
-The files you download are different. A clean `.json` or `.csv` has your passwords in it, because your password manager needs them. The checklist lists websites and usernames, but no passwords. The 1Password script has names and usernames, but no passwords.
+The files you download are different. A clean `.json` or `.csv` has your passwords in it, because your password manager needs them. The checklist lists websites and usernames, but no passwords. The 1Password script has names, usernames and websites, but no passwords.
 
 ## Cleaning up inside 1Password
 
@@ -155,10 +155,10 @@ bash ~/Downloads/keytidy-1password-cleanup.sh --apply
 
 - Anything you binned goes to 1Password's **Archive**. You can restore it whenever you like.
 - Anything you moved is copied to the new vault and the original goes to **Recently Deleted**, where 1Password keeps it for 30 days. That's how 1Password does every move. The new vault may be shared with other people, so check who can see it.
-- It only touches logins that came from your 1Password export, and it checks each one with 1Password first. If the ID, name and username don't all match, it leaves that login alone and tells you. It also leaves out any that have no name in 1Password.
+- It only touches logins that came from your 1Password export, and it checks each one with 1Password first. If the ID, name, username, website and the day it last changed don't all match, it leaves that login alone and tells you. It also leaves out any that have no name in 1Password.
 - It won't archive a login if the matching copy you're keeping is only in another app, such as Chrome, or has gone from 1Password since your export. It tells you when it leaves any.
 - If the same item is in an old export and a new one, it's left alone unless you've binned or moved both. Only the newest one counts as what 1Password holds now.
-- It can't tell if you've changed anything else since your export, such as a password. If you have, export again before you run it.
+- It never reads your passwords, so it can't check those. If you've changed any logins since your export, export again before you run it. It leaves alone any with a new date, but it can miss one you changed twice in a day.
 - It checks that each new vault exists before it changes anything, so make those in 1Password first.
 - If one login fails, it carries on with the rest and gives you a list at the end.
 

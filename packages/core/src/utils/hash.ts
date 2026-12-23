@@ -104,6 +104,27 @@ export async function fingerprintBytes(data: Uint8Array): Promise<string> {
   return Array.from(print, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+const LONGEST_KEY = 500;
+
+/**
+ * What to file something from an export under, in a Map or a Set. Chrome looks up anything over 16,383 letters by its
+ * length alone, so a few thousand of the same length take it minutes. Very long text goes under its fingerprint
+ * instead, made longer than any text that's kept as it is, so the two can never be mixed up.
+ */
+export function keyOf(text: string): string {
+  if (text.length <= LONGEST_KEY) return text;
+  const letters = /[\u0100-\uffff]/.test(text) ? new Uint16Array(text.length) : new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) letters[i] = text.charCodeAt(i);
+  const print = Array.from(sha256FallbackBytes(new Uint8Array(letters.buffer)), (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${letters.BYTES_PER_ELEMENT}${print}`.padEnd(LONGEST_KEY + 1, "#");
+}
+
+/** The same list with any repeats left out. */
+export function withoutRepeats<T>(list: T[], written: (one: T) => string): T[] {
+  return [...new Map(list.map((one) => [keyOf(written(one)), one])).values()];
+}
+export const distinct = (texts: string[]): string[] => withoutRepeats(texts, (text) => text);
+
 /** A short fingerprint for comparing passwords. It's only ever held in memory. */
 export async function fingerprintPassword(password: string | undefined): Promise<string | undefined> {
   if (password === undefined || password === "") return undefined;

@@ -1,4 +1,5 @@
 import { getDomain } from "tldts";
+import { keyOf } from "./hash";
 import { addTo } from "./limits";
 
 export const PERSONAL_EMAIL_DOMAINS = new Set([
@@ -156,7 +157,7 @@ export function extractEmailDomain(username: string): string {
   const at = cleaned.lastIndexOf("@");
   if (at <= 0 || at === cleaned.length - 1) return "";
   const domain = withoutEnding(cleaned.slice(at + 1), /[>\s]/);
-  if (!domain.includes(".")) return "";
+  if (!domain.includes(".") || domain.length > LONGEST_HOST) return "";
   return domain;
 }
 
@@ -243,13 +244,13 @@ export function differentEndings(items: { id: string; url: string; username: str
   const alike = new Map<string, typeof items>();
   for (const item of items) {
     const key = `${shownAddress(item.url).toLowerCase()} ${normalizeUsername(item.username)}`;
-    addTo(alike, key, item);
+    addTo(alike, keyOf(key), item);
   }
   const endings = new Map<string, string>();
   for (const group of alike.values()) {
     if (group.length < 2) continue;
     const rest = (url: string) => (shownAddress(url) === shortAddress(url) ? "" : shortAddress(url)) + (/[?#].*$/s.exec(url)?.[0] ?? "");
-    if (new Set(group.map((item) => rest(item.url))).size < 2) continue;
+    if (new Set(group.map((item) => keyOf(rest(item.url)))).size < 2) continue;
     for (const item of group) endings.set(item.id, addressEnding(item.url));
   }
   return endings;

@@ -1,6 +1,7 @@
 import type { ClassificationResult, ClassifiedItem, DecisionRecord, DuplicateGroup, VaultItem } from "../types";
 import { getCanonicalDomain, LONGEST_READ, normalizeUsername, readUrl, sameLoginHost, withoutEnding } from "../utils/domain";
-import { addTo, contains, Effort, numbered, once } from "../utils/limits";
+import { keyOf } from "../utils/hash";
+import { addTo, contains, Effort, once } from "../utils/limits";
 
 type Decisions = Record<string, DecisionRecord>;
 
@@ -41,8 +42,8 @@ class Facts {
       const held = this.filed.get(name) ?? new Set();
       this.size -= held.size;
       // The = keeps one thing apart from a list with only that in it
-      if (Array.isArray(value)) for (const one of value) held.add(JSON.stringify(one) ?? "");
-      else held.add(`=${JSON.stringify(value)}`);
+      if (Array.isArray(value)) for (const one of value) held.add(keyOf(JSON.stringify(one)));
+      else held.add(`=${keyOf(JSON.stringify(value))}`);
       this.size += held.size;
       this.filed.set(name, held);
     }
@@ -98,7 +99,8 @@ function addressesIn(item: VaultItem): string[] {
 const placesIn = once((item: VaultItem) =>
   addressesIn(item).map((url) => {
     const parsed = readUrl(url);
-    return parsed ? { host: sameLoginHost(url, parsed), page: pageOf(url, parsed) } : { host: url.trim(), page: url.trim() };
+    const [host, page] = parsed ? [sameLoginHost(url, parsed), pageOf(url, parsed)] : [url.trim(), url.trim()];
+    return { host: keyOf(host), page: keyOf(page) };
   }),
 );
 
@@ -110,6 +112,8 @@ const placeLabels = once((item: VaultItem) => new Set(placesIn(item).flatMap((p)
 const pageLabels = once((item: VaultItem) => [...new Set(placesIn(item).map((p) => placeLabel(p.host, p.page)))]);
 
 const userOf = once((item: VaultItem) => normalizeUsername(item.username));
+const userKey = once((item: VaultItem) => keyOf(userOf(item)));
+const passwordKey = once((item: VaultItem) => keyOf(item._secretPassword ?? ""));
 const notesIn = once((item: VaultItem) => (item._fullNotes ?? item.notesPreview).trim());
 
 /** Whole lines only, because "PIN 1234" isn't in a note that says "PIN 123456". */
@@ -140,7 +144,6 @@ export function copyAddsNothing(copy: VaultItem, kept: VaultItem, effort = new E
 /** Logins being kept, filed by username, password and place, so a copy is only compared with ones that could match it. */
 class Keepers {
   private readonly filed = new Map<string, VaultItem[]>();
-  private readonly number = numbered();
 
   constructor(
     private readonly effort: Effort,
@@ -151,7 +154,7 @@ class Keepers {
 
   /** Where logins like this one are filed, for each of these places. */
   private at(item: VaultItem, hosts: Iterable<string>): string[] {
-    const who = this.number(JSON.stringify([userOf(item), item._secretPassword ?? ""]));
+    const who = JSON.stringify([userKey(item), passwordKey(item)]);
     return Array.from(hosts, (host) => `${who} ${host}`);
   }
 
@@ -174,7 +177,7 @@ class Keepers {
   }
 }
 
-const noteLines = once((item: VaultItem) => new Set(notesIn(item).split("\n").map((line) => line.trim()).filter(Boolean)));
+const noteLines = once((item: VaultItem) => new Set(notesIn(item).split("\n").map((line) => keyOf(line.trim())).filter(Boolean)));
 
 /** Parts of a 2FA address that are only for show, and what the other parts are when it doesn't say. */
 const FOR_SHOW = new Set(["issuer", "image", "icon", "color"]);
@@ -208,7 +211,7 @@ function holdsWhatTheyShare(other: VaultItem, binned: VaultItem, kept: VaultItem
   return !(binned._extras?.length && kept._extras?.length); // what's in these isn't read, so there's no telling
 }
 
-const sitesIn = once((item: VaultItem) => new Set([...addressesIn(item), ...(item._moreUrls ?? [])].map(getCanonicalDomain).filter(Boolean)));
+const sitesIn = once((item: VaultItem) => new Set([...addressesIn(item), ...(item._moreUrls ?? [])].map((url) => keyOf(getCanonicalDomain(url))).filter(Boolean)));
 
 /**
  * Finds logins that could be for the same account. That's the same website, with the same username or password or no
@@ -216,7 +219,6 @@ const sitesIn = once((item: VaultItem) => new Set([...addressesIn(item), ...(ite
  */
 class Accounts {
   private readonly filed = new Map<string, VaultItem[]>();
-  private readonly number = numbered();
 
   constructor(items: VaultItem[]) {
     for (const item of items) {
@@ -231,21 +233,21 @@ class Accounts {
     }
   }
 
-  private whose(item: VaultItem): [user: number, password: number] {
-    return [this.number(userOf(item)), this.number(item._secretPassword ?? "")];
+  private whose(item: VaultItem): [user: string, password: string] {
+    return [userKey(item), passwordKey(item)];
   }
 
-  private file(item: VaultItem, ...label: (string | number)[]): void {
+  private file(item: VaultItem, ...label: string[]): void {
     addTo(this.filed, JSON.stringify(label), item);
   }
 
   /** Gives up when there are too many to check. */
   like(item: VaultItem): VaultItem[] | null {
     const [user, password] = this.whose(item);
-    const labels: (string | number)[][] = [...sitesIn(item)].flatMap((site) =>
+    const labels: string[][] = [...sitesIn(item)].flatMap((site) =>
       userOf(item) === ""
         ? [["website", site]]
-        : [["username", site, user], ["username", site, this.number("")], ...(item._secretPassword ? [["password", site, password]] : [])],
+        : [["username", site, user], ["username", site, ""], ...(item._secretPassword ? [["password", site, password]] : [])],
     );
     if (item._secretPassword) labels.push([labels.length === 0 ? "any website" : "no website", user, password]);
     const found = new Set<VaultItem>();
@@ -288,7 +290,7 @@ export function archiveChecker(keptIn1Password: VaultItem[], keptElsewhere: Vaul
 }
 
 /** What a login holds that people would want to know about before binning it. */
-export function describeExtras(item: VaultItem): string[] {
+export const describeExtras = once((item: VaultItem): string[] => {
   const found = new Set<string>(item._extras ?? []);
   const login = item._rawBitwardenItem?.login as Record<string, unknown> | null | undefined;
   const has = (v: unknown) => Array.isArray(v) && v.length > 0;
@@ -297,7 +299,7 @@ export function describeExtras(item: VaultItem): string[] {
   if (has(item._rawBitwardenItem?.passwordHistory)) found.add("old passwords");
   if (new Set(placesIn(item).map((p) => `${p.host} ${p.page}`)).size > 1) found.add("more addresses");
   return [...found];
-}
+});
 
 export interface BinPlan {
   /** Ids that can go without losing anything. */
@@ -348,10 +350,10 @@ export function planCopyBins(groups: DuplicateGroup[], decisions: Decisions): Bi
   const effort = new Effort();
   for (const group of groups) {
     const staying = new Keepers(effort);
-    const passwords = new Set<string | undefined>();
+    const passwords = new Set<string>();
     const stays = (item: VaultItem) => {
       staying.add(item);
-      passwords.add(item._secretPassword);
+      passwords.add(passwordKey(item));
     };
     for (const ci of group.items) if (actionOf(ci, decisions) === "move") stays(ci.item);
     const undecided = group.items
@@ -370,7 +372,7 @@ export function planCopyBins(groups: DuplicateGroup[], decisions: Decisions): Bi
         plan.bins.push(item.id);
         continue;
       }
-      if (item._secretPassword && passwords.has(item._secretPassword)) plan.heldBack++;
+      if (item._secretPassword && passwords.has(passwordKey(item))) plan.heldBack++;
       stays(item);
     }
   }

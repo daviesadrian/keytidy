@@ -9,7 +9,7 @@ import type {
   VaultItem,
 } from "../types";
 import { detectJunkReasons, normalizeUsername, PERSONAL_EMAIL_DOMAINS } from "../utils/domain";
-import { fingerprintPassword } from "../utils/hash";
+import { fingerprintPassword, keyOf } from "../utils/hash";
 import { once } from "../utils/limits";
 
 const WORK_VAULT_HINT = /\b(work|employer|company|corp|office|client|business|old job|former)\b/i;
@@ -72,7 +72,7 @@ export async function classifyVaultItems(
     const fp = fingerprints.get(item.id);
     if (fp && item.canonicalDomain) {
       const domains = fpToDomains.get(fp) ?? new Set<string>();
-      domains.add(item.canonicalDomain);
+      domains.add(keyOf(item.canonicalDomain));
       fpToDomains.set(fp, domains);
     }
   }
@@ -94,7 +94,7 @@ export async function classifyVaultItems(
   const dupBuckets = new Map<string, VaultItem[]>();
   for (const item of rawItems) {
     if (!item.canonicalDomain) continue;
-    const key = `${item.canonicalDomain}\u001f${normalizeUsername(item.username)}`;
+    const key = `${keyOf(item.canonicalDomain)}\u001f${keyOf(normalizeUsername(item.username))}`;
     const bucket = dupBuckets.get(key) ?? [];
     bucket.push(item);
     dupBuckets.set(key, bucket);

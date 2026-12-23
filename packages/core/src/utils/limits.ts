@@ -8,6 +8,8 @@ export const MOST_TEXT = MOST_TEXT_MB * 1024 * 1024;
 /** One folder can hold every login, so a very long name would be read thousands of times over. */
 export const LONGEST_FOLDER = 2000;
 export const LONGEST_ID = 200;
+/** The things in a file have short names, such as "username". Chrome is very slow with thousands of long ones. */
+const LONGEST_NAME = 1000;
 /** How many boxes inside boxes a file can have. Real exports have fewer than ten. */
 const DEEPEST = 100;
 
@@ -18,16 +20,24 @@ export function checkCount(count: number, most = MOST_LOGINS): void {
   if (count > most) throw new TooMuchInFile();
 }
 
-/** JSON.parse, but a file with thousands of boxes inside boxes is turned away, because it would crash the page later on. */
+/** JSON.parse, but a file that would freeze or crash the page is turned away. */
 export function readJson(text: string): unknown {
   let depth = 0;
   let inText = false;
+  let from = 0;
+  let last = 0; // how long the last piece of text was
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inText) {
       if (ch === "\\") i++;
-      else if (ch === '"') inText = false;
-    } else if (ch === '"') inText = true;
+      else if (ch === '"') {
+        inText = false;
+        last = i - from;
+      }
+    } else if (ch === '"') {
+      inText = true;
+      from = i + 1;
+    } else if (ch === ":") checkCount(last, LONGEST_NAME);
     else if (ch === "{" || ch === "[") checkCount(++depth, DEEPEST);
     else if (ch === "}" || ch === "]") depth--;
   }
@@ -55,16 +65,6 @@ export function once<K extends object, T>(work: (item: K) => T): (item: K) => T 
     const known = done.get(item) ?? { answer: work(item) };
     done.set(item, known);
     return known.answer;
-  };
-}
-
-/** Gives the same text the same number each time, so a very long password only has to be read once. */
-export function numbered(): (text: string) => number {
-  const seen = new Map<string, number>();
-  return (text) => {
-    const known = seen.get(text) ?? seen.size;
-    seen.set(text, known);
-    return known;
   };
 }
 

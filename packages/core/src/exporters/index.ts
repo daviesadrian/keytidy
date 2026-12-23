@@ -1,7 +1,7 @@
 import type { ClassifiedItem, ClosureDifficulty, DecisionRecord, VaultItem } from "../types";
 import { archiveChecker } from "../triage/safeBin";
 import { withoutEnding } from "../utils/domain";
-import { isSafeHttpUrl } from "../utils/hash";
+import { isSafeHttpUrl, keyOf } from "../utils/hash";
 import { addTo, LONGEST_ID, once } from "../utils/limits";
 
 function escapeCsvCell(value: string): string {
@@ -172,17 +172,20 @@ export function exportBitwardenJson(
   collections: Record<string, unknown>[] = [],
 ): { json: string; keptCount: number; binnedCount: number; totpPreservedCount: number; passthroughCount: number } {
   // Every folder stays, even two with the same name, because the logins inside point at its id
-  const folders = new Map(existingFolders.map((f) => [f.id, { id: f.id, name: f.name }]));
+  const folders = new Map(existingFolders.map((f) => [keyOf(f.id), { id: f.id, name: f.name }]));
 
   const folderKey = (name: string) => name.trim().toLowerCase();
   // The first of each name wins. A very long id would be written out again for every login moved there, and real ones have 36 letters
   const idByName = new Map([...folders.values()].reverse().flatMap((f) => (f.id.length <= LONGEST_ID ? [[folderKey(f.name), f.id]] : [])));
 
+  let lastFolder = folders.size;
   const ensureFolderId = (name: string): string => {
     const key = folderKey(name);
     const known = idByName.get(key);
     if (known !== undefined) return known;
-    const id = `kt-folder-${folders.size + 1}-${key.slice(0, 60).replace(/[^a-z0-9]+/g, "-")}`;
+    let id = "";
+    do id = `kt-folder-${++lastFolder}-${key.slice(0, 60).replace(/[^a-z0-9]+/g, "-")}`;
+    while (folders.has(id)); // a clean file that's been opened again already has some of these
     folders.set(id, { id, name: name.trim() });
     idByName.set(key, id);
     return id;
@@ -252,7 +255,7 @@ export function exportBitwardenJson(
 
 /** A title as plain text on one line, safe to print from the script. */
 function shellLabel(item: VaultItem): string {
-  const who = [item.username.trim(), item.updatedAt && `updated ${item.updatedAt.slice(0, 10)}`].filter(Boolean).join(", ");
+  const who = [item.username.trim(), websiteIn(item), item.updatedAt && `updated ${item.updatedAt.slice(0, 10)}`].filter(Boolean).join(", ");
   return shellQuote(sanitizeShellComment(who ? `${item.title} (${who})` : item.title));
 }
 
@@ -276,16 +279,23 @@ function shellExact(value: string): string {
 /** A name with nothing in it that shows up on the screen. */
 const LOOKS_EMPTY = /^[\p{C}\p{Z}\u2800\u3164]*$/u;
 
-/** What has to match before the script touches anything. The ID, the name and the username. */
+// The next two do what the script does to the same text
+// eslint-disable-next-line no-control-regex
+const tidied = (text: string) => withoutEnding(text.replace(/[\x00-\x1f]/g, " "), / /).replace(/^ +/, "");
+const websiteIn = once((item: VaultItem) =>
+  tidied(item.url).replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/[/?#].*$/s, "").replace(/^.*@/s, "").replace(/[A-Z]/g, (ch) => ch.toLowerCase()),
+);
+
+/** What has to match before the script touches anything, which is everything people see on the row. */
 function whoItIs(item: VaultItem): string {
-  // eslint-disable-next-line no-control-regex
-  const username = withoutEnding(item.username.replace(/[\x00-\x1f]/g, " "), / /).replace(/^ +/, ""); // the script does the same
-  return [item.sourceItemId!, item.sourceTitle ?? item.title, username].map(shellExact).join(" ");
+  const seen = [item.sourceItemId!, item.sourceTitle ?? item.title, tidied(item.username), websiteIn(item), (item.updatedAt ?? "").slice(0, 10)];
+  return seen.map(shellExact).join(" ");
 }
 
 /**
- * Turns the list from `op` into one line for each login, as its ID, name and username with tabs between. It reads the
- * list a quote mark at a time, so nothing written inside a name can be taken for another login.
+ * Turns the list from `op` into one line for each login, as its ID, name, username, main website and the day it last
+ * changed, with tabs between. It reads the list a quote mark at a time, so nothing written inside a name can be taken
+ * for another login.
  */
 const READ_LOGINS = String.raw`read_logins() {
   LC_ALL=C awk '
@@ -306,6 +316,13 @@ const READ_LOGINS = String.raw`read_logins() {
       }
       return out s
     }
+    function website(s) {
+      gsub(/^ +| +$/, "", s)
+      sub("^[A-Za-z][A-Za-z0-9+.-]*://", "", s)
+      sub("[/?#].*$", "", s)
+      sub("^.*@", "", s)
+      return tolower(s)
+    }
     BEGIN { RS = "\"" }
     inside {
       text = text $0
@@ -315,20 +332,28 @@ const READ_LOGINS = String.raw`read_logins() {
       inside = 0
       if (!isvalue) key = text
       else if (depth == 2) held[key] = plain(text)
+      else if (depth == 4 && list == "urls" && key == "href") href = plain(text)
       next
     }
     {
       isvalue = ($0 ~ /^[ \t\r\n]*:[ \t\r\n]*$/)
+      if (key == "primary" && $0 ~ /^[ \t\r\n]*:[ \t\r\n]*true/) main = 1
       for (i = 1; i <= length($0); i++) {
         ch = substr($0, i, 1)
-        if (ch == "{" || ch == "[") depth++
-        else if (ch == "}" || ch == "]") {
-          if (depth == 2) {
+        if (ch == "{" || ch == "[") {
+          if (++depth == 3) list = (ch == "[" ? key : "")
+          if (depth == 4) { href = ""; main = 0 }
+        } else if (ch == "}" || ch == "]") {
+          if (depth == 4 && list == "urls") {
+            if (main || !sites) site = href
+            sites++
+          } else if (depth == 2) {
             who = held["additional_information"]
             gsub(/^ +| +$/, "", who)
             if (who == "\342\200\224") who = ""
-            print held["id"] "\t" held["title"] "\t" who
-            held["id"] = held["title"] = held["additional_information"] = ""
+            print held["id"] "\t" held["title"] "\t" who "\t" website(site) "\t" substr(held["updated_at"], 1, 10)
+            held["id"] = held["title"] = held["additional_information"] = held["updated_at"] = site = ""
+            sites = 0
           }
           depth--
         }
@@ -339,8 +364,13 @@ const READ_LOGINS = String.raw`read_logins() {
   '
 }`;
 
-const contentsOf = (i: VaultItem) =>
-  JSON.stringify([i.url, i._moreUrls, i.username, i._secretPassword, i._secretTotp, i._fullNotes, i._extras]);
+const contentsOf = once((i: VaultItem) =>
+  keyOf(
+    JSON.stringify([i.url, i._moreUrls, i.username, i._secretPassword, i._secretTotp, i._fullNotes, i._extras], (_, part) =>
+      typeof part === "string" ? keyOf(part) : part,
+    ),
+  ),
+);
 
 /** The row that shows what 1Password holds now, when an item is in several exports. Nothing if the dates can't settle it. */
 function latestRow(rows: VaultItem[]): VaultItem | undefined {
@@ -355,8 +385,8 @@ function latestRow(rows: VaultItem[]): VaultItem | undefined {
  * - An item that's in two exports is still one item, so it's left alone if either row is being kept.
  * - When it's in two exports, only the newest counts as what 1Password holds now.
  * - Never archives a login when the only copy being kept is in another app or an older export, or has since gone.
- * - Only touches an item if its ID, name and username still match what 1Password has, so a file that's been tampered
- *   with can't show one login and change another.
+ * - Only touches an item if everything on its row still matches what 1Password has, which is its ID, name, username,
+ *   website and the day it last changed. Passwords aren't checked, because the script never reads them.
  * - Checks 1Password is reachable and every vault exists before changing anything.
  * - Carries on past a login that fails, then lists each one that did.
  * - Uses `--flag=value` and `--` so a title can never be read as an option.
@@ -375,9 +405,9 @@ export function exportOnePasswordCliScript(
   const archives: { item: VaultItem; needs: VaultItem[][] }[] = [];
   const left = { otherApp: 0, noId: 0, noName: 0, sameItemKept: 0, keptElsewhere: 0, tooMany: 0, tooBig: 0, noVault: 0, twoVaults: 0 };
   const who = once(whoItIs);
-  let room = 3_000_000; // letters, so the script never gets too big to save
+  let room = 4_000_000; // letters, so the script never gets too big to save
   const fits = (logins: VaultItem[]) =>
-    (room -= logins.reduce((sum, i) => sum + (i.sourceItemId ?? "").length + (i.sourceTitle ?? i.title).length + i.username.length + i.vaultOrFolder.length, 0)) >= 0;
+    (room -= logins.reduce((sum, i) => sum + (i.sourceItemId ?? "").length + (i.sourceTitle ?? i.title).length + i.username.length + websiteIn(i).length + i.vaultOrFolder.length, 0)) >= 0;
 
   // One entry for each item in 1Password, however many of the exports it's in
   const rowsById = new Map<string, VaultItem[]>();
@@ -390,7 +420,7 @@ export function exportOnePasswordCliScript(
     if (!(is1Password && id) && actionFor(item) !== "bin") keptElsewhere.push(item);
     if (!is1Password) left.otherApp += Number(changes);
     else if (!id) left.noId += Number(changes);
-    else addTo(rowsById, id, item);
+    else addTo(rowsById, keyOf(id), item);
   }
 
   const entries = Array.from(rowsById.values(), (rows) => ({ rows, now: latestRow(rows) }));
@@ -496,26 +526,26 @@ export function exportOnePasswordCliScript(
     "",
     READ_LOGINS,
     "",
-    "# is_there <id> <name> <username>...  Whether 1Password still has at least one of these, all three the same.",
+    "# is_there <id> <name> <username> <website> <day>...  Whether 1Password still has at least one of these, all five the same.",
     "is_there() {",
     "  local login",
-    '  while [[ "$#" -ge 3 ]]; do',
-    "    login=$'\\n'\"$1\"$'\\t'\"$2\"$'\\t'\"$3\"$'\\n'",
+    '  while [[ "$#" -ge 5 ]]; do',
+    "    login=$'\\n'\"$1\"$'\\t'\"$2\"$'\\t'\"$3\"$'\\t'\"$4\"$'\\t'\"$5\"$'\\n'",
     "    [[ \"$LIVE_LOGINS\" == *\"$login\"* ]] && return 0",
-    "    shift 3",
+    "    shift 5",
     "  done",
     "  return 1",
     "}",
     "",
-    "# if_same <id> <name> <username> <what it is> <command...>  Only when that ID is still that login",
+    "# if_same <id> <name> <username> <website> <day> <what it is> <command...>  Only when that ID is still that login",
     "if_same() {",
-    '  local id="$1" name="$2" username="$3"',
-    "  shift 3",
-    '  if is_there "$id" "$name" "$username"; then',
+    '  local id="$1" name="$2" username="$3" website="$4" day="$5"',
+    "  shift 5",
+    '  if is_there "$id" "$name" "$username" "$website" "$day"; then',
     '    run_cmd "$@"',
     "  else",
     "    LEFT=$((LEFT + 1))",
-    "    printf 'Left alone, because 1Password has no login with that ID, name and username now: %s\\n' \"$1\"",
+    "    printf 'Left alone, because it is not the same as what 1Password has now: %s\\n' \"$1\"",
     "  fi",
     "}",
     "",
@@ -578,7 +608,7 @@ export function exportOnePasswordCliScript(
           `  ${archive}`,
           "else",
           "  LEFT=$((LEFT + 1))",
-          `  printf 'Left alone, because a login you are keeping is no longer in 1Password, or has a new name or username there: %s\\n' ${shellLabel(item)}`,
+          `  printf 'Left alone, because a login you are keeping has gone from 1Password or changed there: %s\\n' ${shellLabel(item)}`,
           "fi",
         );
       }

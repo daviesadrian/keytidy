@@ -4,14 +4,18 @@ import {
   classifyVaultItems,
   clip,
   copyAddsNothing,
+  describeExtras,
   differentEndings,
   exportBitwardenJson,
   exportOnePasswordCliScript,
+  keyOf,
   parseVaultFile,
   planCopyBins,
   planJunkBins,
   readUrl,
   splitAddresses,
+  whatIsLeftOut,
+  withoutRepeats,
   type VaultItem,
 } from "../src/index";
 
@@ -154,6 +158,58 @@ describe("a nasty file can't freeze the page", () => {
     expect(readUrl("https://\u3316.example/")?.hostname).toStartWith("xn--");
   });
 
+  test("very long text is never used to look anything up", async () => {
+    // Chrome looks up anything over 16,383 letters by its length alone, so it has to go through everything that's as long
+    const long = (what: string, i: number) => `${what}${"\u0001\\".repeat(8200)}${i}`;
+    const others = list(3, (i) => ({ id: `c${i}`, type: 3, name: long("card", i) }));
+    const files: [string, string][] = [
+      ["a.csv", `${["name", "url", "website", "username", "login", "password", "note", "extra", long("x", 1), long("x", 2)].join(",")}\n${list(4, (i) => ["name", "shop.example/", "shop.example/w", "sam", "jo", "pw", "note", "more", "lost", "lost"].map((what) => long(what, i % 3)).join(",")).join("\n")}`],
+      ["b.csv", `${HEAD}${list(4, (i) => `a,https://${long("", i % 3)},${long("sam@", i % 3)}.example,pw,`).join("\n")}`],
+      ["c.json", bitwarden(4, (i) => ({ uri: `https://shop.example/${long("", i % 3)}`, username: long("sam", i % 3), password: long("pw", i % 3), notes: `${long("a", i % 3)}\n${long("b", i % 3)}`, fields: [Array(8000).fill(1e20), i % 3, long("f", i % 3)], folderId: long("f", i % 3), more: long("m", i % 3) }), { folders: list(3, (i) => ({ id: long("f", i), name: `Folder ${i}` })) }).replace(/\]\}$/, "]}")],
+      ["d.1pux", onePassword(4, (i) => `u${"u".repeat(20_000)}${i % 3}`).replaceAll('"url":"https://shop.example"', `"url":"https://shop.example/${"a".repeat(20_000)}","urls":[{"url":"https://shop.example/${"b".repeat(20_000)}"},{"url":"${"c".repeat(20_000)}"}]`)],
+    ];
+    const [put, include] = [Map.prototype.set, Set.prototype.add];
+    let longest = 0;
+    const note = (key: unknown) => void (typeof key === "string" && (longest = Math.max(longest, key.length)));
+    const items: VaultItem[] = [];
+    try {
+      Map.prototype.set = function (key, value) { note(key); return put.call(this, key, value); };
+      Set.prototype.add = function (value) { note(value); return include.call(this, value); };
+      for (const [name, text] of files) items.push(...(await load(name, text)).items);
+      await useAll(items);
+      items.forEach(describeExtras);
+      whatIsLeftOut(items, {}, 0, "chrome");
+      exportBitwardenJson(items, {}, list(3, (i) => ({ id: long("f", i), name: `Folder ${i}` })), others);
+      expect(withoutRepeats([...others, ...others], (one) => JSON.stringify(one))).toEqual(others);
+    } finally {
+      Map.prototype.set = put;
+      Set.prototype.add = include;
+    }
+    expect(items).toHaveLength(16);
+    expect(longest).toBeGreaterThan(500);
+    expect(longest).toBeLessThan(16_383);
+  });
+
+  test("very long text is only the same as itself", () => {
+    const base = "a".repeat(20_000);
+    const texts = ["", "a", "a".repeat(500), "a".repeat(501), base, `${base}b`, `b${base}`, `${base}\u0100`, `${base}\u0000`, `${base}\u0001`, `${base}\uD83D`, `${base}\uDE00`, "\u6161".repeat(10_000)];
+    expect(new Set(texts.map(keyOf)).size).toBe(texts.length);
+    for (const text of texts) {
+      expect(keyOf(`${text} `.slice(0, -1))).toBe(keyOf(text));
+      expect(keyOf(keyOf(text)) === keyOf(text)).toBe(text.length <= 500);
+    }
+  });
+
+  test("a file with a name in it that's too long to be real is turned away", async () => {
+    const named = (letters: number) => bitwarden(2, () => ({ ["k".repeat(letters)]: ":" }));
+    expect((await load("a.json", named(1000))).items).toHaveLength(2);
+    const { items, warnings } = await load("a.json", named(1001));
+    expect(items).toEqual([]);
+    expect(warnings.join()).toContain("more in it than Keytidy can sort");
+    const nested = await load("a.json", bitwarden(1, () => ({ fields: "deep" })).replace('"deep"', `${"[".repeat(101)}${"]".repeat(101)}`));
+    expect(nested.warnings).toEqual(warnings);
+  });
+
   const longName = (letters: number) => "w ".repeat(letters / 2 - 1) + "ww";
   test.each([
     ["folder", "a.json", (letters: number) => bitwarden(MANY, () => ({}), { folders: [{ id: "f", name: longName(letters) }] }).replaceAll('"type":1', '"type":1,"folderId":"f"')],
@@ -168,16 +224,16 @@ describe("a nasty file can't freeze the page", () => {
   });
 
   test("a very long name on a list isn't written out for everything in it", async () => {
-    // It was quick here and only froze Chrome, but it took 500 MB. So this looks at how much memory it needs.
+    // It was quick here and only froze Chrome, but it took 290 MB. So this looks at how much memory it needs.
     const { said, memory } = inItsOwnProcess(`
-      const more = { ["k".repeat(100_000)]: Array.from({ length: 5000 }, (_, i) => i) };
+      const more = { ["k".repeat(1000)]: Array.from({ length: 90_000 }, (_, i) => i) };
       const login = { uris: [{ uri: "https://shop.example" }], username: "sam", password: "pw" };
       const items = [more, more].map((m, i) => ({ id: "i" + i, type: 1, name: "Shop", ...m, login }));
       const { duplicateGroups } = await classifyVaultItems((await load("a.json", JSON.stringify({ encrypted: false, folders: [], items }))).items);
       console.log(planCopyBins(duplicateGroups, {}).bins.length);
     `);
     expect(said).toBe("1");
-    expect(memory).toBeLessThan(300);
+    expect(memory).toBeLessThan(180);
   });
 
   test("a tiny .1pux that unpacks into something huge is stopped early", async () => {

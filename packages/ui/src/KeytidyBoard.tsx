@@ -12,6 +12,7 @@ import {
   planJunkBins,
   recordChoices,
   serializeDecisions,
+  withoutRepeats,
   type ClassificationResult,
   type ClassifiedItem,
   type DecisionRecord,
@@ -45,11 +46,6 @@ const TAB_META: { id: TriageTab; label: string; desc: string }[] = [
 
 function isSafeDownloadHref(href: string | undefined): boolean {
   return Boolean(href && /^(\/|https?:\/\/)/i.test(href.trim()));
-}
-
-/** An old and a new export often hold the same cards and notes. Only exact repeats are dropped. */
-function withoutRepeats(list: Record<string, unknown>[]): Record<string, unknown>[] {
-  return [...new Map(list.map((one) => [JSON.stringify(one), one])).values()];
 }
 
 const markedRow = (list: HTMLElement | null) => list?.querySelector<HTMLElement>('.kt-row[data-focused="true"]');
@@ -361,8 +357,10 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
       ]);
       setWarnings((prev) => [...prev, ...addedWarnings]);
       setBitwardenFolders((prev) => [...prev, ...fresh.flatMap((r) => r.bitwardenFolders ?? [])]);
-      setBitwardenPassthrough((prev) => withoutRepeats([...prev, ...fresh.flatMap((r) => r.bitwardenPassthroughItems ?? [])]));
-      setBitwardenCollections((prev) => withoutRepeats([...prev, ...fresh.flatMap((r) => r.bitwardenCollections ?? [])]));
+      // An old and a new export often hold the same cards and notes. Only exact repeats are dropped.
+      const asText = (one: Record<string, unknown>) => JSON.stringify(one);
+      setBitwardenPassthrough((prev) => withoutRepeats([...prev, ...fresh.flatMap((r) => r.bitwardenPassthroughItems ?? [])], asText));
+      setBitwardenCollections((prev) => withoutRepeats([...prev, ...fresh.flatMap((r) => r.bitwardenCollections ?? [])], asText));
       setMode("local");
       if (fresh.some((r) => r.items.length > 0)) setShowGuide(false); // still needed if nothing could be read
     } catch {
