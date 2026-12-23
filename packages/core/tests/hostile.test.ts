@@ -464,6 +464,11 @@ describe("a nasty file can't freeze the page", () => {
     const cards = (n: number, name: string) => file(name, JSON.stringify({ encrypted: false, folders: [], items: list(n, (i) => ({ id: `${name}${i}`, type: 3, name: "Card" })) }));
     expect(await add(cards(15_000, "a.json"), cards(15_000, "b.json"), cards(5000, "c.json"))).toEqual([[0, false], [0, true], [0, false]]);
     open.clear();
+    // One that was turned away doesn't take up any room, and says why
+    const [tooBig, wrong] = await parseBrowserFiles([file("big.csv", csv(1, 30 * LONG)), file("wrong.csv", `a,b\n${"x".repeat(20 * LONG)},y\n`)], open);
+    expect([tooBig!.warnings.join(), wrong!.warnings.join()]).toEqual([expect.stringContaining("too big to open"), expect.stringContaining("column headed password")]);
+    expect(await add(file("mine.csv", csv(3, 5 * LONG)))).toEqual([[3, false]]);
+    open.clear();
     const addresses = (name: string) => file(name, JSON.stringify({ encrypted: false, folders: [], items: [{ id: name, type: 1, name, login: { uris: list(25_000, (i) => ({ uri: `https://s${i}.example` })), username: "sam", password: name } }] }));
     expect(await add(addresses("a.json"), addresses("b.json"))).toEqual([[1, false], [0, true]]);
     open.clear();

@@ -53,9 +53,10 @@ const sizeOf = (result: ParseResult): Size => ({
 /** What's open on the page, by each file's key. Every file on its own can be fine, and ten of them still too much. */
 export type OpenFiles = Map<string, Size>;
 
-/** Adds a file to what's open, unless that would be too much. A file that's already there doesn't count twice. */
+/** Adds a file to what's open, unless that would be too much. One that's already there, or had nothing in it to keep, doesn't count. */
 export function addToOpen(open: OpenFiles, result: ParseResult): ParseResult {
-  if (!result.fileKey || open.has(result.fileKey)) return result;
+  const kept = [result.items, result.bitwardenPassthroughItems, result.bitwardenFolders, result.bitwardenCollections].some((list) => list?.length);
+  if (!kept || !result.fileKey || open.has(result.fileKey)) return result;
   const sizes = [...open.values(), sizeOf(result)];
   const total = (part: keyof Size) => sizes.reduce((sum, size) => sum + size[part], 0);
   if (total("logins") > MOST_LOGINS || total("text") > MOST_TEXT || total("addresses") > MOST_ADDRESSES) return leftOut(result.fileName, TOO_MUCH_TOGETHER);
