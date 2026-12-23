@@ -290,6 +290,14 @@ describe("binning copies loses nothing", () => {
     }
   });
 
+  test("extra details in a list have to be in the same list", () => {
+    const { items } = parseBitwardenJson(bitwarden([{}, {}, {}, {}, {}]), "a.json");
+    const holding = [{ a: ["x", "y"] }, { a: ["y", "x", "z"] }, { b: ["x", "y"] }, { a: "x", b: "y" }, { "0": "x", "1": "y" }];
+    const logins = items.map((item, i) => ({ ...item, _rawBitwardenItem: { ...item._rawBitwardenItem, ...holding[i] } }));
+    expect(logins.map((kept) => copyAddsNothing(logins[0]!, kept))).toEqual([true, true, false, false, false]);
+    expect(copyAddsNothing(logins[3]!, logins[0]!)).toBe(false);
+  });
+
   test("an address that can't work never stands in for one that does", () => {
     const [works, broken, same] = parseBitwardenJson(
       bitwarden([{}, { uri: "https://shop.example:99999", notes: "More" }, { uri: "https://shop.example:99999" }]),

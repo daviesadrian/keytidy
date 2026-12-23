@@ -156,6 +156,30 @@ describe("a nasty file can't freeze the page", () => {
     await useAll(items);
   });
 
+  test("a very long name on a list isn't written out for everything in it", async () => {
+    // It was quick here and only froze Chrome, but it took 500 MB. So this looks at how much memory it needs.
+    const run = Bun.spawnSync(["bun", "-e", `
+      const { classifyVaultItems, parseVaultFile, planCopyBins } = await import("${import.meta.dir}/../src/index.ts");
+      const more = { ["k".repeat(100_000)]: Array.from({ length: 5000 }, (_, i) => i) };
+      const login = { uris: [{ uri: "https://shop.example" }], username: "sam", password: "pw" };
+      const items = [more, more].map((m, i) => ({ id: "i" + i, type: 1, name: "Shop", ...m, login }));
+      const bytes = new TextEncoder().encode(JSON.stringify({ encrypted: false, folders: [], items }));
+      const { duplicateGroups } = await classifyVaultItems((await parseVaultFile({ name: "a.json", bytes })).items);
+      console.log(planCopyBins(duplicateGroups, {}).bins.length);
+    `]);
+    expect(run.stdout.toString().trim()).toBe("1");
+    expect(run.resourceUsage.maxRSS).toBeLessThan(300_000_000);
+  });
+
+  test("boxes inside boxes don't make the clean file huge", async () => {
+    const deep = `${"[".repeat(95)}${"1,".repeat(LONG)}1${"]".repeat(95)}`;
+    const text = bitwarden(1, () => ({ fields: "deep" })).replace('"deep"', deep);
+    const { items } = await step("open", () => load("a.json", text));
+    const { json } = await step("clean file", () => exportBitwardenJson(items, {}));
+    expect(json.length).toBeLessThan(2 * text.length);
+    expect(JSON.parse(json).items[0].fields).toEqual(JSON.parse(deep));
+  });
+
   test("far more text than an export should have is turned away", async () => {
     const big = "x".repeat(25 * LONG);
     for (const [name, text] of [["a.csv", `${HEAD}a,a.example,sam,pw,${big}`], ["a.1pux", onePassword(1, () => big)]] as const) {

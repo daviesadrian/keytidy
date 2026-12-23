@@ -238,8 +238,10 @@ export function exportBitwardenJson(
     items: outItems,
   };
 
+  // Laid out so it's easy to read, unless it's so big that the spaces could make it a hundred times bigger
+  const json = JSON.stringify(payload);
   return {
-    json: JSON.stringify(payload, null, 2) + "\n",
+    json: (json.length < 1_000_000 ? JSON.stringify(payload, null, 2) : json) + "\n",
     keptCount: outItems.length - passthroughItems.length,
     binnedCount,
     totpPreservedCount,

@@ -29,11 +29,16 @@ const BOOKKEEPING = new Set([
 /** Parts of a Bitwarden login that are compared on their own below. */
 const COMPARED = new Set(["uris", "username", "password", "totp", "passwordRevisionDate"]);
 
+/** A very long name on a list would be written out again for everything in it, so lists go by a number instead. */
+const listNumber = numbered();
+
 function addFacts(into: Set<string>, holder: Record<string, unknown>, skip: Set<string>) {
   for (const [key, value] of Object.entries(holder)) {
     if (skip.has(key) || value === null || value === undefined || value === "") continue;
-    if (Array.isArray(value)) for (const one of value) into.add(`${key}:${JSON.stringify(one)}`);
-    else into.add(`${key}:${JSON.stringify(value)}`);
+    if (Array.isArray(value)) {
+      const list = listNumber(key);
+      for (const one of value) into.add(`${list}:${JSON.stringify(one)}`);
+    } else into.add(JSON.stringify([key, value]));
   }
 }
 
