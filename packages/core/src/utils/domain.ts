@@ -100,7 +100,7 @@ const USES_BACKSLASH = /^((https?|ftp|wss?|file):|$)/i;
 
 // A : and an @, however they're written. Browsers read %3A and the wide ones as the same thing
 const COLON = /:|%3a|\uff1a/i;
-const AT = /@|%40|\uff20/i;
+export const AT = /@|%40|\uff20/i;
 const ANOTHER_WAY = /%3a|\uff1a|%40|\uff20/i;
 /** A website, with a port or without. */
 const PLAIN_WEBSITE = /^([^:]*|\[[\da-f:.%]*\])(:\d*)?$/i;
@@ -269,14 +269,15 @@ export function normalizeUsername(username: string): string {
   return username.trim().toLowerCase();
 }
 
+const MOST_SHOWN = 300;
 /** Keeps something very long from filling the screen. */
-export const clip = (text: string, most = 300): string => (text.length > most ? `${text.slice(0, most)}...` : text);
+export const clip = (text: string, most = MOST_SHOWN): string => (text.length > most ? `${text.slice(0, most)}...` : text);
 
 /** The part of an address there's room for on the screen. If this login's own password is a part of it, the rest is left off. */
 export function shownAddress(url: string, password?: string): string {
   const { signIn, short } = takeApart(url);
   if (signIn && !short) return "Website hidden, as there might be a password in it";
-  const parts = short.split(/([/\\:])/);
+  const parts = short.split(/([/\\:])/, 2 * MOST_SHOWN); // more than there's room for, as Chrome needs gigabytes for millions
   const at = password ? parts.indexOf(password, 1) : -1;
   return clip(at < 0 ? short : parts.slice(0, at - 1).join(""));
 }

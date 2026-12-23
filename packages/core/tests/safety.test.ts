@@ -1043,7 +1043,7 @@ describe("the 1Password script, run for real against a stand-in", () => {
     });
 
     test("a login with no name to show you is left out", async () => {
-      for (const name of ["", "   ", "\u200B", "\u007F\u0085"]) {
+      for (const name of ["", "   ", "\u200B", "\u007F\u0085", "\u2800", "\u3164"]) {
         for (const action of ["bin", "move"] as const) {
           const { archiveCount, moveCount, leftOut } = await planFor([login("bank", name)], action);
           expect(archiveCount + moveCount).toBe(0);
@@ -1138,6 +1138,13 @@ describe("the 1Password script, run for real against a stand-in", () => {
       expect(websites.slice(sure.length)).toEqual(unsure.map(() => "?"));
     });
 
+    test("an address from somewhere else in 1Password's list isn't the login's website", async () => {
+      const { script } = await planFor([{ ...login("bank", "Shop"), overview: { title: "Shop", url: "https://shop.example" } }], "bin");
+      const other = { ...shop("bank"), urls: undefined, links: [{ primary: true, href: "https://shop.example" }] };
+      expect(changes(run(["--apply"], "", script, [other]).calls)).toEqual([]);
+      expect(changes(run(["--apply"], "", script, [{ ...other, ...at("https://shop.example") }]).calls)).toHaveLength(1);
+    });
+
     test("a login it relies on isn't counted when there's no telling which website it's for", async () => {
       const when = { updatedAt: 1_700_000_000 };
       const same = (id: string, url: string) => ({ ...login(id, "Shop"), ...when, details: login("a", "").details, overview: { title: "Shop", url } });
@@ -1153,7 +1160,7 @@ describe("the 1Password script, run for real against a stand-in", () => {
         "https://sam:hush%40nas.example/", "https://sam%3Ahush%40nas.example/", "https://nas:5000/sam@shop.example", "https:/sam:hush@shop.example/", "https:sam:hush@shop.example",
         "https://shop.example\t/a\nb", "mailto:sam@shop.example", "https://[fe80::1%25en0]/", "?hush", "//shop.example/a", "https:///sam:hush@shop.example/", "My Shop",
         "https://shop.example\\@other.example/", "https://CORP\\sam:hush@shop.example/", "https:\\\\shop.example\\a", "https://shop.example/a\\b", "https://sam:hush@a b.example/",
-        "https:/shop.example", "https://https://shop.example/", "https://https//shop.example/", "android://hush/a@com.shop.app/", "\u0001https://shop.example/",
+        "https:/shop.example", "https://https://shop.example/", "https://https//shop.example/", "android://hush/a@com.shop.app/", "\u0001https://shop.example/", "https://shop.example:8080/sam%40hush", `https://${"long.".repeat(60)}example/`,
       ];
       const addresses = [
         "https://Shop.Example/Path?token=hush#hush", "HTTP://shop.example:8080", "https://hush:hush@shop.example/", "shop.example/login?hush", "", "http://caffè.example/é",
@@ -1281,7 +1288,7 @@ describe("a password never turns up where it shouldn't", () => {
     (await load("a.1pux", onePassword([{ uuid: "u1", categoryUuid: "001", updatedAt: 1_700_000_000, overview, details: { loginFields } }]))).items;
 
   test("a password box with user or email in its name isn't the username", async () => {
-    for (const name of ["user[password]", "user_password", "email_password", "userpass", "username_password", "user_pwd", "userPin", "user_pin", "user[otp]", "Email passcode", "userpw", "userpin", "emailpw", "usermdp", "user_kennwort", "user_psw", "user_key", "user_confirm", "user[confirm]", "userAnswer", "user_hint", "user[clave]", "user_memorable_word", "user"]) {
+    for (const name of ["user[password]", "user_password", "email_password", "userpass", "username_password", "user_pwd", "userPin", "user_pin", "user[otp]", "Email passcode", "userpw", "userpin", "emailpw", "usermdp", "user_kennwort", "user_psw", "user_key", "user_confirm", "user[confirm]", "userAnswer", "user_hint", "user[clave]", "user_memorable_word", "user_verify", "userVerification", "userNewPin", "userPinCode", "user"]) {
       const box = { name, designation: "password", fieldType: "P", value: SECRET };
       const marked = name === "user";
       for (const boxes of [[box], [{ designation: "username", name: "user", value: "" }, box], ...(marked ? [] : [[{ name, value: SECRET }]])]) {
@@ -1308,7 +1315,10 @@ describe("a password never turns up where it shouldn't", () => {
   });
 
   test("the username is still found when nothing says which box it is", async () => {
-    for (const name of ["passenger_email", "secretary_email", "passport_user", "confirm_email", "user_confirm"]) {
+    const twice = await holding([{ name: "email", value: "sam@x.example" }, { name: "verify_email", value: "sam@x.example" }, { name: "pw", designation: "password", fieldType: "P", value: SECRET }]);
+    expect(twice[0]).toMatchObject({ username: "sam@x.example" });
+    expect(twice[0]!._extras).toBeUndefined();
+    for (const name of ["passenger_email", "secretary_email", "passport_user", "confirm_email", "user_confirm", "verify_email", "emailVerification", "user_email_verify"]) {
       const items = await holding([{ name, fieldType: "E", value: "sam@x.example" }, { name: "pw", designation: "password", fieldType: "P", value: SECRET }]);
       expect([name, items[0]!.username]).toEqual([name, "sam@x.example"]);
       expect((await holding([{ name, fieldType: "E", value: "sam@x.example" }]))[0]).toMatchObject({ username: "sam@x.example", _secretPassword: undefined });

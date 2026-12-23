@@ -7,12 +7,14 @@ import {
   describeExtras,
   differentEndings,
   exportBitwardenJson,
+  exportCloseFirstChecklistHtml,
   exportOnePasswordCliScript,
   keyOf,
   parseVaultFile,
   planCopyBins,
   planJunkBins,
   readUrl,
+  shownAddress,
   splitAddresses,
   whatIsLeftOut,
   withoutRepeats,
@@ -444,6 +446,30 @@ describe("a nasty file can't freeze the page", () => {
     expect(items).toEqual([]);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]!.length).toBeLessThan(300);
+  });
+
+  test("showing a web address only looks at as much of it as there's room for", async () => {
+    const url = `https://shop.example/${"\\".repeat(20_000_000)}`; // split all the way along, this took Chrome past 2 GB
+    await step("show it twenty times", () => list(20, () => shownAddress(url, "pw")));
+    for (const gaps of [0, 150, 298, 299, 1000]) expect(shownAddress(`a${"/".repeat(gaps)}/hush/b`, "hush")).not.toContain("h");
+  });
+
+  test("the checklist cuts long names short, the way the page does", async () => {
+    const long = { name: "n".repeat(LONG), username: "u".repeat(LONG), uri: `https://${"w".repeat(LONG)}/` };
+    const { items } = await classifyVaultItems((await load("a.json", bitwarden(1, () => long))).items);
+    expect(exportCloseFirstChecklistHtml(items, { [items[0]!.item.id]: { action: "close_first" } }).html.length).toBeLessThan(10_000);
+  });
+
+  test("a box in 1Password with a huge name is never taken for the username", async () => {
+    // Chrome used up to 3 GB going through one of these. These tests only run in Safari's engine, so this checks it never tries.
+    const file = JSON.parse(onePassword(1, () => "u"));
+    const username = async (name: string) => {
+      file.accounts[0].vaults[0].items[0].details = { loginFields: [{ name, fieldType: "T", value: "sam" }] };
+      return (await load("a.1pux", JSON.stringify(file))).items[0]!;
+    };
+    expect(await username(`user${"aA".repeat(400)}`)).toMatchObject({ username: "sam" });
+    const { username: none, _extras } = await username(`user${"aA".repeat(500)}`);
+    expect([none, _extras]).toEqual(["", ["extra fields"]]);
   });
 
   test("quote marks and brackets in a note aren't counted as boxes", async () => {

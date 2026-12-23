@@ -174,13 +174,15 @@ function isBlank(v: unknown): boolean {
 }
 
 const PASSWORD_BOX = /pass(?!enger|port)/i;
-const SECRET_BOX = /pwd|psw|kennwort|contrase|clave|senha|wachtwoord|parol|haslo|heslo|salasana|memorable|secret(?!ar)|token|verif|(^|[^a-z])(user|e?mail|login)?(pin|pw|mdp|otp|key)([^a-z]|$)/i;
+const SECRET_BOX = /pwd|psw|kennwort|contrase|clave|senha|wachtwoord|parol|haslo|heslo|salasana|memorable|secret(?!ar)|token|(^|[^a-z])(user|e?mail|login)?(pin|pw|mdp|otp|key)([^a-z]|$)/i;
 /** Asks for something again, or something only that person knows. It's only the username if it looks like an email address. */
-const ASKS_AGAIN = /confirm|repeat|retype|again|answer|question|hint/i;
+const ASKS_AGAIN = /confirm|verif|repeat|retype|again|answer|question|hint/i;
 
+/** Box names are a few words long. Chrome can need gigabytes to go through a huge one, so what's in it counts as a password. */
+const LONGEST_BOX_NAME = 1000;
 const boxName = (box: Bag) => asStr(box.name).replace(/([a-z])([A-Z])/g, "$1 $2"); // userPin is two words
 const holdsSecret = (box: Bag) =>
-  box.designation === "password" || box.fieldType === "P" || PASSWORD_BOX.test(boxName(box)) || SECRET_BOX.test(boxName(box));
+  box.designation === "password" || box.fieldType === "P" || asStr(box.name).length > LONGEST_BOX_NAME || PASSWORD_BOX.test(boxName(box)) || SECRET_BOX.test(boxName(box));
 
 /** Websites give their boxes names like user[password], so a name with "user" in it isn't always the username. */
 function couldBeUsername(box: Bag): boolean {

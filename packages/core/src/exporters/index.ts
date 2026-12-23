@@ -1,6 +1,6 @@
 import type { ClassifiedItem, ClosureDifficulty, DecisionRecord, VaultItem } from "../types";
 import { archiveChecker } from "../triage/safeBin";
-import { extractHost, getCanonicalDomain, isAppAddress, shownAddress, withoutEnding } from "../utils/domain";
+import { AT, clip, extractHost, getCanonicalDomain, isAppAddress, shownAddress, withoutEnding } from "../utils/domain";
 import { folderIdFor, isSafeHttpUrl, keyOf } from "../utils/hash";
 import { addTo, LONGEST_ID, once } from "../utils/limits";
 
@@ -277,6 +277,9 @@ function shellExact(value: string): string {
 /** Anything that shows up on the screen. A name without any looks empty. */
 const SHOWS_UP = /[^\p{C}\p{Z}\u2800\u3164]/u;
 
+/** Longer than any real one, with room for a port. */
+const LONGEST_WEBSITE = 300;
+
 // The next two do what the script does to the same text
 // eslint-disable-next-line no-control-regex
 const tidied = (text: string) => withoutEnding(text.replace(/[\x00-\x1f]/g, " "), / /).replace(/^ +/, "");
@@ -295,8 +298,9 @@ const websiteIn = once((item: VaultItem): string | null => {
   const rest = address.slice(scheme.length);
   const end = rest.search(/[/?#]/);
   const name = end < 0 ? rest : rest.slice(0, end);
-  if (end >= 0 && (app || /[:@]/.test(name)) && rest.includes("@", end)) return null;
+  if (end >= 0 && (app || /[:@]/.test(name)) && AT.test(rest.slice(end))) return null;
   const website = name.slice(name.lastIndexOf("@") + 1);
+  if (website.length > LONGEST_WEBSITE) return null;
   if (!/^([^: ]+|\[[\da-f:.]*\])(:\d+)?$/i.test(website) || /^(https?|ftp|wss?|file)(:\d+)?$/i.test(website)) return null;
   if (getCanonicalDomain(item.url) === "" || extractHost(app + website) !== extractHost(item.url)) return null;
   if (item._secretPassword && website.endsWith(`:${item._secretPassword}`)) return null; // sam:4921 looks like a port
@@ -698,8 +702,8 @@ export function exportCloseFirstChecklistHtml(
       return `
       <tr>
         <td><input type="checkbox" ${done ? "checked" : ""} /></td>
-        <td><strong>${escapeHtml(ci.item.title)}</strong><br/><span class="muted">${escapeHtml(ci.item.canonicalDomain || shownAddress(ci.item.url, ci.item._secretPassword))}</span></td>
-        <td>${escapeHtml(ci.item.username || "None")}</td>
+        <td><strong>${escapeHtml(clip(ci.item.title))}</strong><br/><span class="muted">${escapeHtml(clip(ci.item.canonicalDomain) || shownAddress(ci.item.url, ci.item._secretPassword))}</span></td>
+        <td>${escapeHtml(clip(ci.item.username) || "None")}</td>
         <td><span class="badge badge-${escapeHtml(guide?.difficulty ?? "medium")}">${escapeHtml(difficulty)}</span></td>
         <td>${safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Open their page</a>` : "Look in your account settings"}<br/><span class="muted">${escapeHtml(note)}</span></td>
       </tr>`;
