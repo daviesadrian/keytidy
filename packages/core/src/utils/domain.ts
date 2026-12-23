@@ -195,7 +195,7 @@ function plainPart(text: string, scheme: string, app: boolean): number {
 /** The website in an address, with anything that's been put on the end of its name. */
 function wholeHost(rawUrl: string, parsed: URL | null): string {
   const url = rawUrl.trim();
-  if (isAppAddress(url)) return takeApart(url).short && url.replace(APP_ADDRESS, "").replace(APP_KEY, "").split("/")[0]!;
+  if (isAppAddress(url)) return url.replace(APP_ADDRESS, "").replace(APP_KEY, "").split("/")[0]!;
   if (parsed) return parsed.hostname.toLowerCase().replace(/\.$/, "");
   return /^[^/\\]*/.exec(takeApart(url).short)![0].replace(/:\d+$/, "").toLowerCase();
 }

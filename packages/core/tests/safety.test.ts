@@ -343,6 +343,9 @@ describe("different places are never one login", () => {
     ["http://localhost:3000", "http://localhost:8080"],
     ["https://nas.example:5001", "https://nas.example"],
     ["android://k@com.spotify/", "https://spotify.com"],
+    ["android://sam:4921@com.shop.app", "android://bob:4921@com.bank.app"],
+    ["https://nas.example\u00ada.example", "https://nas.example\u00adb.example"],
+    ["https://sam:P@one", "https://sam:P@two"],
   ])("one tap never bins %s as a copy of %s", async (a, b) => {
     expect((await binCopies(chrome(`A,${a},sam,pw-1,`, `B,${b},sam,pw-1,`))).bins).toEqual([]);
   });
