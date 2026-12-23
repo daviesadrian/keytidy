@@ -36,7 +36,7 @@ function OfflineShell() {
             Keytidy finds the copies and the junk, you choose what stays, and you get a clean file to put back. It works on this
             computer with the Wi-Fi off, and nothing is sent anywhere.
           </p>
-          <p>Make a backup in your password app before you start. If you'd like a practice go, press Made up example.</p>
+          <p>Make a backup in your password app before you start. If you’d like a practice go, press Made up example.</p>
         </section>
 
         <KeytidyBoard initialMode="local" standaloneOffline={true} />

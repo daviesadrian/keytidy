@@ -54,7 +54,7 @@ export function SaveFiles({ isSample, items, classified, decisions, counts, fold
       out.csv,
       "text/csv",
       out.skippedTotpWarning
-        ? "Saved, but Chrome's file can't hold 2FA codes, so they've been left out. Use the Apple or Bitwarden file if you need them."
+        ? "Saved, but Chrome’s file can’t hold 2FA codes, so they’ve been left out. Use the Apple or Bitwarden file if you need them."
         : "Saved. Have a look in your Downloads.",
     );
   };
@@ -64,8 +64,8 @@ export function SaveFiles({ isSample, items, classified, decisions, counts, fold
       <h3>Save your clean file</h3>
       <p>
         {isSample
-          ? "These are Sam's made up logins, so have a go if you want to see what you get."
-          : `It'll have ${kept} login${kept === 1 ? "" : "s"} in it. The files you dropped in haven't been touched.`}
+          ? "These are Sam’s made up logins, so have a go if you want to see what you get."
+          : `It’ll have ${kept} login${kept === 1 ? "" : "s"} in it. The files you dropped in haven’t been touched.`}
       </p>
       <p>
         Pick the app you want your passwords in, save the file, then use Import in that app. Importing adds logins and leaves
@@ -82,14 +82,14 @@ export function SaveFiles({ isSample, items, classified, decisions, counts, fold
       </p>
 
       <p className="kt-warn">
-        {isSample ? "When you do this with your own logins, the file" : "This file"} holds your real passwords, and anybody who opens it can read them. Don't open it in a spreadsheet, because
-        that can change what's in it. Once it's imported and you've checked it worked, delete it and empty your Bin.
+        {isSample ? "When you do this with your own logins, the file" : "This file"} holds your real passwords, and anybody who opens it can read them. Don’t open it in a spreadsheet, because
+        that can change what’s in it. Once it’s imported and you’ve checked it worked, delete it and empty the bin on your computer.
       </p>
 
       {counts.closePending > 0 && (
         <p className="kt-warn">
-          You've still got {counts.closePending} account{counts.closePending === 1 ? "" : "s"} to close. Save the checklist, and
-          keep {counts.closePending === 1 ? "that login" : "those logins"} until you've done it.
+          You’ve still got {counts.closePending} account{counts.closePending === 1 ? "" : "s"} to close. Save the checklist, and
+          keep {counts.closePending === 1 ? "that login" : "those logins"} until you’ve done it.
         </p>
       )}
 
@@ -127,8 +127,8 @@ export function SaveFiles({ isSample, items, classified, decisions, counts, fold
           <div>
             <h4>Apple Passwords</h4>
             <p>
-              Name, one web address, username, password, notes and 2FA code. If you're moving to 1Password, save this one too,
-              then in 1Password choose File, Import and Safari.
+              Name, one web address, username, password, notes and 2FA code. Moving to
+              1Password? Use this file, and in 1Password choose File, Import and Safari.
             </p>
             <LeftOut things={whatIsLeftOut(items, decisions, otherItems.length, "apple")} />
           </div>
@@ -150,7 +150,7 @@ export function SaveFiles({ isSample, items, classified, decisions, counts, fold
           <div>
             <h4>Bitwarden</h4>
             <p>
-              Anything that came from a Bitwarden .json goes back whole. Logins from other apps keep one web address, their
+              Logins from a Bitwarden file go back with everything that was in it. Ones from other apps keep one web address, their
               notes, 2FA code and folder.
             </p>
             <LeftOut things={whatIsLeftOut(items, decisions, 0, "bitwarden")} />
@@ -175,7 +175,7 @@ export function SaveFiles({ isSample, items, classified, decisions, counts, fold
       <details className="kt-fold">
         <summary>Will my passkeys come with me?</summary>
         <p>
-          Passkeys are the sign-ins that use your face or fingerprint. Only Bitwarden's file can hold them. If you're changing
+          Passkeys are the sign-ins that use your face or fingerprint. Only Bitwarden’s file can hold them. If you’re changing
           apps, keep the old one until each passkey works in the new one.
         </p>
       </details>
@@ -183,8 +183,8 @@ export function SaveFiles({ isSample, items, classified, decisions, counts, fold
         <summary>Staying with 1Password? (for people who use Terminal)</summary>
         <p>
           This saves a script that makes the changes inside 1Password itself. It shows you the plan and changes nothing until
-          you run it again and tell it to go ahead. Anything you binned goes to 1Password's Archive, where you can get it back.
-          There are no passwords in the file. If you've marked any to move, make a vault with that name first. It hasn't been
+          you run it again and tell it to go ahead. Anything you binned goes to 1Password’s Archive, where you can get it back.
+          There are no passwords in the file. If you’ve marked any to move, make a vault with that name first. It hasn’t been
           tried on a real account yet, so test it with one login.
         </p>
         <button

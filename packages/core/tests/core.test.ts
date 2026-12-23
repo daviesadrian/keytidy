@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  addressEnding,
   classifyVaultItems,
   computeTriageCounts,
   createSampleDemoVault,
+  differentEndings,
   exportBitwardenJson,
   exportCleanCsv,
   exportCloseFirstChecklistHtml,
@@ -473,5 +475,35 @@ describe("security & data-preservation regressions", () => {
     expect(evernote?.reusedAcrossSitesCount).toBe(2);
     const localhost = classified.items.find((c) => c.item.canonicalDomain === "localhost");
     expect(localhost?.weakPasswordReason).toBe("One of the most common passwords");
+  });
+});
+
+describe("logins that would look the same on screen", () => {
+  const login = (id: string, url: string, username = "sam@example.com") => ({ id, url, username });
+
+  test("says what's different on the end of the address", () => {
+    const found = differentEndings([
+      login("a", "https://portal.example.org/login?tenant=acme"),
+      login("b", "https://www.portal.example.org/login?tenant=beta", "SAM@example.com"),
+      login("c", "https://portal.example.org/login"),
+      login("d", "https://portal.example.org/login?tenant=acme", "someone-else"),
+      login("e", "https://shop.example.org/#/north"),
+    ]);
+    expect([...found]).toEqual([["a", "?tenant=acme"], ["b", "?tenant=beta"], ["c", ""]]);
+  });
+
+  test("leaves alone addresses that match", () => {
+    expect(differentEndings([login("a", "https://x.example/?a=1"), login("b", "http://www.x.example?a=1")]).size).toBe(0);
+  });
+
+  test("never shows a reset code, but still says there's a difference", () => {
+    for (const [url, shown] of [
+      ["https://x.example/r?token=abc", "?token=(hidden)"],
+      ["https://x.example/r?u=4f9a77c21be0", "?u=(hidden)"],
+      ["https://x.example/#/reset/abc", "#(hidden)"],
+      ["https://x.example/?team=north&code=1234", "?team=north&code=(hidden)"],
+      ["https://x.example/?averyveryverylongcodewithnonumbersinit", "?(hidden)"],
+    ] as const) expect(addressEnding(url)).toBe(shown);
+    expect(differentEndings([login("a", "https://x.example/r?token=abc"), login("b", "https://x.example/r?token=def")]).size).toBe(2);
   });
 });

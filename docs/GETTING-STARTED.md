@@ -54,7 +54,7 @@ Everything starts on **Keep**. Work through the piles and change the ones you wa
 
 - **Duplicates** can be cleared in one go when they're exact copies. The rest need a look, because they often have one copy with an old password. If the passwords differ, sign in to the website and find out which one works before you bin the other.
 - **Old jobs** is worth a look with your old job in mind. Some of those accounts may not be yours to keep.
-- **Junk** can hold real logins, such as one your browser saved on the sign up page. Check it isn't your only one for that website.
+- **Junk** can hold real logins, such as one your browser saved on the sign-up page. Check it isn't your only one for that website.
 - **Close account** is for accounts you've finished with. Close the account on the company's website, then bin the login.
 
 ## 5. Save your clean file

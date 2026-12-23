@@ -4,6 +4,7 @@ import {
   classifyVaultItems,
   computeTriageCounts,
   createSampleDemoVault,
+  differentEndings,
   parseBrowserFiles,
   parseStoredDecisions,
   planCopyBins,
@@ -28,11 +29,12 @@ const DECISIONS_STORAGE_ID = "keytidy_decisions_v1";
 /** How many logins to show before the Show more button. */
 const FIRST_FEW = 5;
 const EACH_MORE = 30;
+const FIRST_FOLDER = "Old job";
 
 const TAB_META: { id: TriageTab; label: string; desc: string }[] = [
   { id: "duplicates", label: "Duplicates", desc: "Saved more than once" },
   { id: "old_employer", label: "Old jobs", desc: "Logins with a work email" },
-  { id: "junk_urls", label: "Junk", desc: "Sign up pages, old reset links and test sites" },
+  { id: "junk_urls", label: "Junk", desc: "Sign-up pages, old reset links and test sites" },
   { id: "everyday", label: "Everyday", desc: "Everything else" },
 ];
 
@@ -93,7 +95,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
   const [showReview, setShowReview] = useState(false);
   const [extraEmployerInput, setExtraEmployerInput] = useState("");
   const [extraEmployers, setExtraEmployers] = useState<string[]>([]);
-  const [defaultMoveVault, setDefaultMoveVault] = useState("Old job");
+  const [defaultMoveVault, setDefaultMoveVault] = useState(FIRST_FOLDER);
   const [risksOnly, setRisksOnly] = useState(false);
   const [limit, setLimit] = useState(FIRST_FEW);
   const [sureToClear, setSureToClear] = useState(false);
@@ -332,7 +334,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
       for (const r of results) {
         // The same file twice would only double every login
         if (r.items.length > 0 && r.fileKey && seen.has(r.fileKey)) {
-          addedWarnings.push(`"${r.fileName}" has the same logins as a file that's already loaded, so it wasn't added again.`);
+          addedWarnings.push(`"${r.fileName}" has the same logins as a file that’s already loaded, so it wasn’t added again.`);
           continue;
         }
         if (r.items.length > 0 && r.fileKey) seen.add(r.fileKey);
@@ -343,7 +345,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
       const restored = [...localItems.filter((item) => !standing[item.id]), ...fresh.flatMap((r) => r.items)].filter((item) => now[item.id]).length;
       if (restored > 0) {
         addedWarnings.push(
-          `You've sorted ${restored === 1 ? "one" : "some"} of these before, so ${restored} of your choices ${restored === 1 ? "is" : "are"} back. Check them before you save.`,
+          `You’ve sorted ${restored === 1 ? "one" : "some"} of these before, so ${restored} of your choices ${restored === 1 ? "is" : "are"} back. Check them before you save.`,
         );
       }
 
@@ -357,9 +359,9 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
       setBitwardenPassthrough((prev) => withoutRepeats([...prev, ...fresh.flatMap((r) => r.bitwardenPassthroughItems ?? [])]));
       setBitwardenCollections((prev) => withoutRepeats([...prev, ...fresh.flatMap((r) => r.bitwardenCollections ?? [])]));
       setMode("local");
-      setShowGuide(false);
+      if (fresh.some((r) => r.items.length > 0)) setShowGuide(false); // still needed if nothing could be read
     } catch {
-      setWarnings((prev) => [...prev, "Keytidy couldn't read one of those files. It needs a .csv, .json or .1pux that isn't encrypted."]);
+      setWarnings((prev) => [...prev, "Keytidy couldn’t read one of those files. It needs a .csv, .json or .1pux that isn’t encrypted."]);
     }
   };
 
@@ -392,6 +394,10 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
     setLocalDecisions({});
     setUndoStack([]);
     setShowReview(false);
+    setDefaultMoveVault(FIRST_FOLDER);
+    setExtraEmployers([]);
+    setExtraEmployerInput("");
+    setSearch("");
     
     try {
       window.localStorage.removeItem(DECISIONS_STORAGE_ID);
@@ -406,6 +412,12 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
     () => (classification ? planJunkBins(classification, decisions) : { bins: [], heldBack: 0 }),
     [classification, decisions],
   );
+  // When a button has done its job and gone, put the keyboard somewhere useful instead of back at the top of the page
+  const thenFocus = (find: () => HTMLElement | null | undefined) =>
+    requestAnimationFrame(() => {
+      if (!document.activeElement || document.activeElement === document.body) find()?.focus({ preventScroll: true });
+    });
+  const inBoard = (selector: string) => () => rootRef.current?.querySelector<HTMLElement>(selector);
   const binThese = (ids: string[]) => {
     if (ids.length > 0) applyBatchDecisions(Object.fromEntries(ids.map((id) => [id, { action: "bin" as const }])));
   };
@@ -431,13 +443,11 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
   const activeGuide = EXPORT_GUIDES.find((g) => g.id === guideTab) ?? EXPORT_GUIDES[0]!;
   const safeOfflineHref = isSafeDownloadHref(offlineDownloadHref) ? offlineDownloadHref : undefined;
 
-  // How far through the ones worth a look somebody is. The first of each set of copies doesn't count.
-  const progress = useMemo(() => {
-    const worthALook = new Set<string>();
-    for (const group of classification?.duplicateGroups ?? []) for (const ci of group.items.slice(1)) worthALook.add(ci.item.id);
-    for (const ci of [...(classification?.byTab.old_employer ?? []), ...(classification?.byTab.junk_urls ?? [])]) worthALook.add(ci.item.id);
-    return { total: worthALook.size, sorted: [...worthALook].filter((id) => decisions[id]).length };
-  }, [classification, decisions]);
+  // Everything that's in a pile other than Everyday
+  const worthLooking = (classification?.items.length ?? 0) - (classification?.byTab.everyday.length ?? 0);
+  const inTwoPiles =
+    TAB_META.reduce((sum, tab) => sum + (classification?.byTab[tab.id].length ?? 0), 0) > (classification?.items.length ?? 0);
+  const endings = useMemo(() => differentEndings(activeItems), [activeItems]);
 
   // The copies, kept together
   const visibleDuplicateGroups = useMemo(() => {
@@ -463,6 +473,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
         ci={ci}
         choice={decisions[ci.item.id]}
         inGroup={inGroup}
+        ending={endings.get(ci.item.id)}
         marked={usingKeys && idx === focusedIndex}
         folder={defaultMoveVault}
         onMark={() => setFocusedIndex(idx)}
@@ -495,11 +506,11 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
         <div className="kt-band">
           <p>
             Yes. Your logins stay on this page, on your own computer, and nothing is sent to anybody. Close the page
-            and they're gone.
+            and they’re gone.
           </p>
           <p>
-            So you can take a break, your browser remembers the choices you've made. It keeps them as scrambled codes with no
-            passwords, usernames or websites, along with any folder name you've typed. Clear everything gets rid of them.
+            So you can take a break, your browser remembers the choices you’ve made. It keeps them as scrambled codes with no
+            passwords, usernames or websites, along with any folder name you’ve typed. Clear everything gets rid of them.
           </p>
           {safeOfflineHref && (
             <p>
@@ -516,8 +527,8 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
       {mode === "sample" && (
         <div className="kt-band">
           <p>
-            Meet Sam, who isn't real. Sam has {sampleItems.length} saved logins in a right old mess. Press anything you like, you
-            can't break it.
+            These are Sam’s {sampleItems.length} logins, all made up and in a right old mess. Press anything you like, you can’t break
+            it.
           </p>
         </div>
       )}
@@ -580,15 +591,15 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
               {hasSomethingToClear &&
                 (sureToClear ? (
                   <>
-                    <button type="button" className="kt-btn kt-btn-warn" onClick={clearEverything}>
+                    <button type="button" className="kt-btn kt-btn-warn" onClick={() => { clearEverything(); thenFocus(inBoard(".kt-drop-actions .kt-btn-dark")); }}>
                       Yes, clear it all
                     </button>
-                    <button type="button" className="kt-btn" onClick={() => setSureToClear(false)}>
+                    <button type="button" className="kt-btn" data-dont-clear onClick={() => { setSureToClear(false); thenFocus(inBoard("[data-clear]")); }}>
                       No, leave it
                     </button>
                   </>
                 ) : (
-                  <button type="button" className="kt-btn" onClick={() => setSureToClear(true)}>
+                  <button type="button" className="kt-btn" data-clear onClick={() => { setSureToClear(true); thenFocus(inBoard("[data-dont-clear]")); }}>
                     Clear everything
                   </button>
                 ))}
@@ -632,8 +643,9 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
               </ol>
               <p>{activeGuide.tip}</p>
               <p className="kt-warn">
-                Look after that file. It has every password in it, and anybody who opens it can read them. Save it somewhere that
-                doesn't copy itself to iCloud, OneDrive or Google Drive, and delete it when you've finished.
+                Look after that file. It has every password in it, and anybody who opens it can read them. Leave it in
+                Downloads, because Desktop and Documents often copy themselves to iCloud or OneDrive, and delete it when you’ve
+                finished.
               </p>
             </div>
           )}
@@ -663,16 +675,19 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
 
           <div className="kt-controls">
             <p className="kt-progress">
-              {progress.total === 0
+              {worthLooking === 0
                 ? "Nothing here looks out of place."
-                : progress.sorted === 0
-                  ? `${progress.total} ${plural(progress.total, "is", "are")} worth a look. They're all on Keep until you change them.`
-                  : `You've sorted ${progress.sorted} of the ${progress.total} worth a look.`}
+                : `${worthLooking} of the ${activeItems.length} logins ${plural(worthLooking, "is", "are")} worth a look.`}
+            </p>
+            <p className="kt-quiet">
+              Everything starts on Keep. Move jots down which folder you want it in. Close account shows you how to close it
+              yourself, and keeps the login for now. Bin leaves it out of your clean file.
+              {inTwoPiles && " Some logins are in more than one pile."}
             </p>
 
             <div className="kt-tools">
               {showGroups && exactCopies > 0 && (
-                <button type="button" className="kt-btn" onClick={() => binThese(copyPlan.bins)}>
+                <button type="button" className="kt-btn" onClick={() => { binThese(copyPlan.bins); thenFocus(inBoard("[data-undo]")); }}>
                   Bin the {exactCopies === 1 ? "exact copy" : `${exactCopies} exact copies`}
                 </button>
               )}
@@ -681,13 +696,13 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
                 classification.detectedEmployerDomains
                   .filter((emp) => undecidedAt(emp.domain).length > 0)
                   .map((emp) => (
-                    <button key={emp.domain} type="button" className="kt-btn" onClick={() => moveEmployerDomain(emp.domain)}>
+                    <button key={emp.domain} type="button" className="kt-btn" onClick={() => { moveEmployerDomain(emp.domain); thenFocus(inBoard("[data-undo]")); }}>
                       Move {undecidedAt(emp.domain).length} from {emp.domain}
                     </button>
                   ))}
               {!risksOnly && activeTab === "junk_urls" && junkPlan.bins.length > 0 && (
-                <button type="button" className="kt-btn" onClick={() => binThese(junkPlan.bins)}>
-                  Bin the {junkPlan.bins.length} you've got elsewhere
+                <button type="button" className="kt-btn" onClick={() => { binThese(junkPlan.bins); thenFocus(inBoard("[data-undo]")); }}>
+                  Bin the {junkPlan.bins.length} you’ve got elsewhere
                 </button>
               )}
               {totalRiskCount > 0 && (
@@ -696,7 +711,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
                 </button>
               )}
               {undoStack.length > 0 && (
-                <button type="button" className="kt-btn" onClick={undoLast}>
+                <button type="button" className="kt-btn" data-undo onClick={() => { undoLast(); thenFocus(inBoard(".kt-tools .kt-btn")); }}>
                   <UndoIcon size={15} /> Undo
                 </button>
               )}
@@ -716,7 +731,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
             {showGroups && copyPlan.heldBack > 0 && (
               <p className="kt-quiet">
                 {copyPlan.heldBack} {plural(copyPlan.heldBack, "copy has", "copies have")} the same password but{" "}
-                {plural(copyPlan.heldBack, "holds", "hold")} something the others don't, such as a note, a passkey or a different
+                {plural(copyPlan.heldBack, "holds", "hold")} something the others don’t, such as a note, a passkey or a different
                 address. Check {plural(copyPlan.heldBack, "it", "those")} yourself.
               </p>
             )}
@@ -758,17 +773,17 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
                     <section key={group.groupId} className="kt-group">
                       <div className="kt-group-head">
                         <div>
-                          <h3>{group.canonicalDomain}</h3>
+                          <h3 tabIndex={-1}>{group.canonicalDomain}</h3>
                           <p>
                             {group.items.length} logins for {group.username || "no username"}.{" "}
                             {group.allPasswordsIdentical
                               ? "The passwords all match."
-                              : "The passwords don't all match, so check which one works before you bin any."}
+                              : "The passwords don’t all match, so check which one works before you bin any."}
                           </p>
                         </div>
                         {bins.length > 0 && (
-                          <button type="button" className="kt-btn" onClick={() => binThese(bins)}>
-                            Keep the best one
+                          <button type="button" className="kt-btn" onClick={(e) => { const heading = e.currentTarget.closest(".kt-group")?.querySelector("h3"); binThese(bins); thenFocus(() => heading); }}>
+                            Bin {bins.length === 1 ? "the exact copy" : `the ${bins.length} exact copies`}
                           </button>
                         )}
                       </div>
@@ -805,6 +820,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
 
           {showReview && (
             <SaveFiles
+              key={mode}
               isSample={mode === "sample"}
               items={activeItems}
               classified={classification.items}

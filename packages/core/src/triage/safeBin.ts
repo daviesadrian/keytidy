@@ -273,7 +273,7 @@ export function whatIsLeftOut(
   if (format === "bitwarden") return detail(kept.filter((i) => i._extras?.length).length);
   const extras = kept.map(describeExtras);
   return [
-    ...(format === "chrome" ? count(kept.filter((i) => i.hasTotp).length, "2FA code") : []),
+    ...(format === "chrome" ? count(kept.filter((i) => i.hasTotp).length, "login").map((n) => `the 2FA codes for ${n}`) : []),
     ...count(extras.filter((e) => e.includes("passkey")).length, "passkey"),
     ...detail(extras.filter((e) => e.some((x) => x !== "passkey")).length),
     ...count(kept.filter((i) => i._folder).length, "folder name"),

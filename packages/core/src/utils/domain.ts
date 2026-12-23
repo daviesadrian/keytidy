@@ -43,7 +43,7 @@ export const PERSONAL_EMAIL_DOMAINS = new Set([
 
 // Each one has to be a whole part of the path, so /join is a sign up page and /joinery-courses isn't.
 const JUNK_PATH_PATTERNS: { re: RegExp; reason: string }[] = [
-  { re: /\/(sign-?up|register|registration|create-?account|join|onboard(ing)?)(?=[/.]|$)/i, reason: "Saved on a sign up page" },
+  { re: /\/(sign-?up|register|registration|create-?account|join|onboard(ing)?)(?=[/.]|$)/i, reason: "Saved on a sign-up page" },
   {
     re: /\/((password-?)?reset(-?password)?|forgot(ten)?(-?password)?|recover(y|-?password)?|(lost|set|new)-?password)(?=[/.]|$)/i,
     reason: "Saved on a password reset page",
@@ -197,4 +197,44 @@ export function detectJunkReasons(url: string, username: string, title: string):
 
 export function normalizeUsername(username: string): string {
   return username.trim().toLowerCase();
+}
+
+/** An address without the parts nobody reads. Reset links can hold a long code, so everything after ? or # goes. */
+export const shortAddress = (url: string): string =>
+  url.replace(/^[a-z][a-z0-9+.-]*:\/\/(www\.)?/i, "").replace(/[?#].*$/s, "").replace(/\/$/, "");
+
+const SECRET_NAME = /token|code|key|secret|reset|otp|pass|pwd|sig|auth|session|sid|ticket|hash|nonce|state|verif|confirm|invite/i;
+const looksSecret = (value: string) => value.length > 24 || (value.length >= 12 && /\d/.test(value));
+
+/** What shortAddress leaves off, with anything that could be a reset code swapped for the word hidden. */
+export function addressEnding(url: string): string {
+  const at = url.search(/[?#]/);
+  if (at < 0) return "";
+  const ending = url.slice(at).replace(/[^?#&]+/g, (part) => {
+    const equals = part.indexOf("=");
+    const name = part.slice(0, equals + 1);
+    const value = part.slice(equals + 1);
+    if (SECRET_NAME.test(equals < 0 ? part : name) || value.split("/").some(looksSecret)) return `${name.length > 40 ? "" : name}(hidden)`;
+    return part;
+  });
+  return ending.length > 80 ? `${ending.slice(0, 80)}...` : ending;
+}
+
+/**
+ * Logins that would look the same on screen but have different addresses, with what's on the end of each one.
+ * Without this, /login?tenant=a and /login?tenant=b look like copies, and somebody could bin one they need.
+ */
+export function differentEndings(items: { id: string; url: string; username: string }[]): Map<string, string> {
+  const alike = new Map<string, typeof items>();
+  for (const item of items) {
+    const key = `${shortAddress(item.url).toLowerCase()} ${normalizeUsername(item.username)}`;
+    alike.set(key, [...(alike.get(key) ?? []), item]);
+  }
+  const endings = new Map<string, string>();
+  for (const group of alike.values()) {
+    const rest = (url: string) => /[?#].*$/s.exec(url)?.[0] ?? "";
+    if (new Set(group.map((item) => rest(item.url))).size < 2) continue;
+    for (const item of group) endings.set(item.id, addressEnding(item.url));
+  }
+  return endings;
 }

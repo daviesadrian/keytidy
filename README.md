@@ -2,7 +2,7 @@
 
 **Tidy up your saved passwords on your own computer. Free, open source, and it works with the Wi-Fi off.**
 
-[Download Keytidy](https://github.com/daviesadrian/keytidy/releases/latest/download/keytidy-offline.html) · [Getting started](docs/GETTING-STARTED.md) · [Moving to another app](docs/MOVING-MANAGERS.md) · [Help](docs/TROUBLESHOOTING.md)
+[Download Keytidy](https://github.com/daviesadrian/keytidy/releases/latest/download/keytidy-offline.html), or [read how to get started](docs/GETTING-STARTED.md). There's also help with [moving to another app](docs/MOVING-MANAGERS.md) and [when something goes wrong](docs/TROUBLESHOOTING.md).
 
 ![Keytidy showing three copies of the same Amazon login, with Keep, Move, Close account and Bin beside each one](docs/images/keytidy.png)
 
@@ -32,7 +32,7 @@ It's a single web page that you save to your computer. There's no account, no se
 | :--- | :--- |
 | **Duplicates** | The same website and username saved more than once. Keytidy tells you whether the passwords match, and what else is in each one. |
 | **Old jobs** | Logins using a work email address, or kept in a work folder. |
-| **Junk** | Sign up pages, password reset links, test sites and your router. Some could be your only login for that site, so have a look first. |
+| **Junk** | Sign-up pages, password reset links, test sites and your router. Some could be your only login for that site, so have a look first. |
 | **Everyday** | Everything else. |
 
 Keytidy can bin exact copies in one go. It only does that when the login you're keeping is for the same website, username, password and 2FA code, and has everything else the copy holds, notes and passkeys included. If a copy has anything extra, it stays, and you decide. The name, the folder and settings like favourites can be different, because each app has its own. So can the page, if it's only a sign in page. An address like `portal.example/company-a` counts as something extra.

@@ -126,6 +126,8 @@
 .kt-group-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; padding: 14px 0; }
 .kt-group-head > div { flex: 1 1 260px; min-width: 0; }
 .kt-group-head p { overflow-wrap: anywhere; font-size: 15px; }
+/* Keeps whatever the Tab key lands on clear of the site's menu and the bar at the bottom */
+.kt-list :is(button, input, a) { scroll-margin: 100px 0; }
 .kt-row { scroll-margin: 90px; border-top: 1px solid var(--kt-line); padding: 14px 0; }
 .kt-row[data-focused="true"] { border-radius: 6px; outline: 2px solid var(--kt-forest); outline-offset: 6px; }
 .kt-row[data-action="bin"] .kt-item-title { text-decoration: line-through; }

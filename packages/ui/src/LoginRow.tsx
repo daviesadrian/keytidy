@@ -1,4 +1,4 @@
-import { describeExtras, isSafeHttpUrl, type ClassifiedItem, type DecisionRecord, type TriageAction } from "../../core/src/index";
+import { describeExtras, isSafeHttpUrl, shortAddress, type ClassifiedItem, type DecisionRecord, type TriageAction } from "../../core/src/index";
 import { ExternalIcon } from "./icons";
 
 const CHOICES: { action: TriageAction; label: string }[] = [
@@ -9,11 +9,11 @@ const CHOICES: { action: TriageAction; label: string }[] = [
 ];
 
 const EFFORT: Record<string, string> = {
-  easy: "This one's easy to close.",
+  easy: "This one’s easy to close.",
   medium: "This one takes a few steps.",
-  hard: "This one's hard work to close.",
+  hard: "This one’s hard work to close.",
   limited: "They only close accounts for some people.",
-  impossible: "They don't offer a way to close it.",
+  impossible: "They don’t offer a way to close it.",
 };
 
 /** 2026-10-12 becomes 12 October 2026. Anything that isn't a date is shown as it came. */
@@ -24,9 +24,6 @@ function plainDate(date: string): string {
   return parsed.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
 }
 
-/** The address without the parts nobody reads. Reset links can hold a long code, so everything after ? goes. */
-const shortAddress = (url: string) => url.replace(/^[a-z][a-z0-9+.-]*:\/\/(www\.)?/i, "").replace(/[?#].*$/, "").replace(/\/$/, "");
-
 const cameFrom = (label: string) => (label === "Chrome / Browser" ? "your browser" : label);
 
 /** What's worth knowing about a login. Worries are the ones somebody might want to act on. */
@@ -35,7 +32,7 @@ function factsAbout(ci: ClassifiedItem, inGroup: boolean): { facts: string[]; wo
   const extras = describeExtras(item);
   if (item._fullNotes?.trim()) extras.unshift("notes");
   const facts = [
-    ...(item.hasTotp ? ["Holds its 6 digit sign-in code (2FA)."] : []),
+    ...(item.hasTotp ? ["Holds its six digit sign-in code (2FA)."] : []),
     ...(extras.length > 0 ? [`Also holds ${extras.join(", ")}.`] : []),
     ...(!inGroup && ci.duplicateCount > 1 && ci.duplicatePasswordMatch === "same_password"
       ? [`Saved ${ci.duplicateCount} times with the same password.`]
@@ -58,6 +55,8 @@ export interface LoginRowProps {
   choice: DecisionRecord | undefined;
   /** In a pile of copies, the website and username are already in the heading. */
   inGroup: boolean;
+  /** Set when another login looks the same but its address ends differently. Empty when this one has nothing on the end. */
+  ending: string | undefined;
   marked: boolean;
   folder: string;
   onMark: () => void;
@@ -65,12 +64,12 @@ export interface LoginRowProps {
   onFolder: (name: string) => void;
 }
 
-export function LoginRow({ ci, choice, inGroup, marked, folder, onMark, onChoose, onFolder }: LoginRowProps) {
+export function LoginRow({ ci, choice, inGroup, ending, marked, folder, onMark, onChoose, onFolder }: LoginRowProps) {
   const { item, closure } = ci;
   const action = choice?.action ?? "keep";
   const { facts, worries } = factsAbout(ci, inGroup);
   const closeUrl = closure && isSafeHttpUrl(closure.url) ? closure.url : undefined;
-  const site = ci.item.canonicalDomain || "the company's website";
+  const site = ci.item.canonicalDomain || "the company’s website";
 
   const choose = (next: TriageAction) => {
     if (next === "move") onChoose({ action: next, targetVault: choice?.targetVault || folder });
@@ -79,7 +78,7 @@ export function LoginRow({ ci, choice, inGroup, marked, folder, onMark, onChoose
   };
 
   return (
-    <div className="kt-row" data-focused={marked} data-action={action} onClick={onMark}>
+    <div className="kt-row" data-focused={marked} data-action={action} onClick={onMark} onFocus={onMark}>
       <div className="kt-row-main">
         <div className="kt-row-left">
           <p className="kt-item-title">{item.title}</p>
@@ -89,6 +88,12 @@ export function LoginRow({ ci, choice, inGroup, marked, folder, onMark, onChoose
             From {cameFrom(item.sourceLabel)}
             {item.updatedAt ? `, last changed ${plainDate(item.updatedAt)}` : ""}
           </p>
+          {ending !== undefined && (
+            <p className="kt-item-worry">
+              {ending ? `This address ends in ${ending}, and` : "This address has nothing extra on the end, but"} another one like it
+              is different. They could be two separate accounts.
+            </p>
+          )}
           {facts.length > 0 && <p className="kt-item-fact">{facts.join(" ")}</p>}
           {worries.length > 0 && <p className="kt-item-worry">{worries.join(" ")}</p>}
         </div>
@@ -126,7 +131,7 @@ export function LoginRow({ ci, choice, inGroup, marked, folder, onMark, onChoose
       {action === "close_first" && (
         <div className="kt-more">
           <p>
-            Keytidy can't close it for you.{" "}
+            Keytidy can’t close it for you.{" "}
             {closure && closeUrl ? (
               <>
                 {EFFORT[closure.difficulty]}{" "}
@@ -148,7 +153,7 @@ export function LoginRow({ ci, choice, inGroup, marked, folder, onMark, onChoose
               checked={Boolean(choice?.closedConfirmed)}
               onChange={(e) => onChoose({ action: "close_first", closedConfirmed: e.target.checked })}
             />
-            I've closed this account
+            I’ve closed this account
           </label>
         </div>
       )}
