@@ -454,9 +454,14 @@ describe("a nasty file can't freeze the page", () => {
     const file = (name: string, text: string) => new File([text], name);
     const csv = (rows: number, letters = 2, from = 0) => `${HEAD}${list(rows, (i) => `a,x,s${from + i},${"p".repeat(letters)},\n`).join("")}`;
     const open: OpenFiles = new Map();
+    const twice: OpenFiles = new Map();
     const add = async (...files: File[]) => (await parseBrowserFiles(files, open)).map((r) => [r.items.length, r.warnings.join().includes("the other files you have open")]);
     expect(await add(file("a.csv", csv(12_000)), file("b.csv", csv(12_000, 3)), file("c.csv", csv(8000, 4)))).toEqual([[12_000, false], [0, true], [8000, false]]);
-    expect(await add(file("again.csv", csv(12_000)), file("d.csv", csv(1)))).toEqual([[12_000, false], [0, true]]); // the page says it's already open
+    const [again, more] = await parseBrowserFiles([file("again.csv", csv(12_000)), file("d.csv", csv(1))], open);
+    expect(again).toMatchObject({ alreadyOpen: true, items: [], warnings: [] }); // so twenty of the same one don't fill up the memory
+    expect(more!.warnings.join()).toContain("the other files you have open");
+    const [one, two] = await Promise.all([1, 2].map((n) => parseBrowserFiles([file(`${n}.csv`, "url,username,password\na,b,c")], twice)));
+    expect([one![0]!.items.length + two![0]!.items.length, twice.size]).toEqual([1, 1]);
 
     open.clear();
     expect(await add(file("a.csv", csv(1, 15 * LONG)), file("b.csv", csv(1, 12 * LONG)), file("c.csv", csv(1, 8 * LONG)))).toEqual([[1, false], [0, true], [1, false]]);

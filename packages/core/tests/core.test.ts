@@ -526,6 +526,8 @@ describe("logins that would look the same on screen", () => {
     for (const [url, shown] of [
       ["https://x.example/r?token=abc", "?token=(hidden)"],
       ["https://x.example/r?u=4f9a77c21be0", "?u=(hidden)"],
+      ["https://x.example/invite?c2VjcmV0MTIzNA==", "?(hidden)"],
+      ["https://x.example/invite?aGVsbG8=x;YTQSM=&redirect_uri=y", "?(hidden);(hidden)&redirect_uri=(hidden)"],
       ["https://x.example/#/reset/abc", "#(hidden)"],
       ["https://x.example/?team=north&code=1234", "?team=north&code=(hidden)"],
       ["https://x.example/a.cgi?loginuse=admin&loginpas=abc", "?loginuse=(hidden)&loginpas=(hidden)"],

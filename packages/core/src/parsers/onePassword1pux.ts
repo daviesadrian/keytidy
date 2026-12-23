@@ -199,6 +199,7 @@ function couldBeUsername(box: Bag, password: string | undefined): boolean {
 
 /** Boxes people type in. The rest are buttons and tick boxes saved from the sign in page. */
 const TYPED_BOXES = new Set(["T", "E", "U", "N", "P", "A", "TEL"]);
+const isTyped = (box: Bag) => box.fieldType === undefined || TYPED_BOXES.has(asStr(box.fieldType));
 const CARRIED_OVER = new Set(["loginFields", "notesPlain", "sections", "passwordHistory", "documentAttributes"]);
 
 /** Names what a login holds that the clean files have no place for. Never the details themselves. */
@@ -213,9 +214,8 @@ function findExtras(details: Bag | undefined, overview: Bag | undefined, usernam
   if (!isBlank(details?.documentAttributes)) found.add("attachments");
 
   for (const box of list(details?.loginFields)) {
-    const typed = box.fieldType === undefined || TYPED_BOXES.has(asStr(box.fieldType));
     const value = asStr(box.value);
-    if (typed && value.trim() && value !== username && (value !== password || asksForUser(box))) found.add("extra fields");
+    if (isTyped(box) && value.trim() && value !== username && (value !== password || asksForUser(box))) found.add("extra fields");
     if (typeof box.value !== "string" && !isBlank(box.value)) found.add("extra fields");
   }
   const sections = list(details?.sections);
@@ -351,9 +351,10 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
           loginFields.find((f) => PASSWORD_BOX.test(asStr(f.name)))?.value;
         const password = typeof rawPw === "string" && rawPw !== "" ? rawPw : undefined;
         const secrets = new Set([password ?? "", ...loginFields.filter(holdsSecret).map((f) => asStr(f.value))].map((text) => text.trim()));
+        const guesses = loginFields.filter((f) => couldBeUsername(f, password) && !secrets.has(asStr(f.value).trim()));
         const username =
           asStr(loginFields.find((f) => f.designation === "username")?.value) ||
-          asStr(loginFields.find((f) => couldBeUsername(f, password) && !secrets.has(asStr(f.value).trim()))?.value);
+          asStr((guesses.find(isTyped) ?? guesses[0])?.value);
 
         let totp: string | undefined;
         const sections = Array.isArray(details?.sections) ? (details.sections as unknown[]) : [];

@@ -53,10 +53,13 @@ const sizeOf = (result: ParseResult): Size => ({
 /** What's open on the page, by each file's key. Every file on its own can be fine, and ten of them still too much. */
 export type OpenFiles = Map<string, Size>;
 
-/** Adds a file to what's open, unless that would be too much. One that's already there, or had nothing in it to keep, doesn't count. */
+const repeatOf = (fileName: string, fileKey: string): ParseResult => ({ ...leftOut(fileName, ""), warnings: [], fileKey, alreadyOpen: true });
+
+/** Adds a file to what's open, unless that would be too much. One with nothing in it to keep doesn't take up any room. */
 export function addToOpen(open: OpenFiles, result: ParseResult): ParseResult {
   const kept = [result.items, result.bitwardenPassthroughItems, result.bitwardenFolders, result.bitwardenCollections].some((list) => list?.length);
-  if (!kept || !result.fileKey || open.has(result.fileKey)) return result;
+  if (!kept || !result.fileKey) return result;
+  if (open.has(result.fileKey)) return repeatOf(result.fileName, result.fileKey);
   const sizes = [...open.values(), sizeOf(result)];
   const total = (part: keyof Size) => sizes.reduce((sum, size) => sum + size[part], 0);
   if (total("logins") > MOST_LOGINS || total("text") > MOST_TEXT || total("addresses") > MOST_ADDRESSES) return leftOut(result.fileName, TOO_MUCH_TOGETHER);
@@ -64,18 +67,20 @@ export function addToOpen(open: OpenFiles, result: ParseResult): ParseResult {
   return result;
 }
 
+const keyFor = async (bytes: Uint8Array): Promise<string> => stableItemId([await fingerprintBytes(bytes)]);
+
 /**
  * Reads one export. Every login gets an id of its own, made from everything in the file and the login's place in it.
  * So the same login in two exports is always two rows, and binning one can never bin the other. The file's name isn't
  * part of it, so saved choices still come back if the file has been renamed.
  */
-export async function parseVaultFile(input: NamedFileInput): Promise<ParseResult> {
+export async function parseVaultFile(input: NamedFileInput, key?: string): Promise<ParseResult> {
   const result = await readVaultFile(input);
   if (sizeOf(result).addresses > MOST_ADDRESSES) return leftOut(input.name, TOO_MUCH);
   if (result.items.some((item) => item.vaultOrFolder.length > LONGEST_FOLDER)) {
     return leftOut(input.name, `It has a folder or vault with a name over ${LONGEST_FOLDER.toLocaleString("en-GB")} letters long, so it doesn't look like a real export.`);
   }
-  const fileKey = stableItemId([await fingerprintBytes(input.bytes)]);
+  const fileKey = key ?? (await keyFor(input.bytes));
   return { ...result, fileKey, textSize: result.textSize ?? input.bytes.byteLength, items: result.items.map((item, i) => ({ ...item, id: `${fileKey}_${i}` })) };
 }
 
@@ -119,7 +124,7 @@ async function readVaultFile(input: NamedFileInput): Promise<ParseResult> {
   }
 }
 
-export async function parseBrowserFiles(fileList: FileList | File[], open: OpenFiles = new Map()): Promise<ParseResult[]> {
+export async function parseBrowserFiles(fileList: FileList | File[], open: OpenFiles): Promise<ParseResult[]> {
   const files = Array.from(fileList);
   const results: ParseResult[] = [];
   for (const file of files) {
@@ -128,8 +133,9 @@ export async function parseBrowserFiles(fileList: FileList | File[], open: OpenF
       continue;
     }
     try {
-      const buffer = await file.arrayBuffer();
-      results.push(addToOpen(open, await parseVaultFile({ name: file.name, bytes: new Uint8Array(buffer) })));
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const key = await keyFor(bytes);
+      results.push(open.has(key) ? repeatOf(file.name, key) : addToOpen(open, await parseVaultFile({ name: file.name, bytes }, key)));
     } catch {
       results.push({
         source: "generic_csv",

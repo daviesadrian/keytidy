@@ -335,9 +335,9 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
       const addedWarnings: string[] = [];
       const seen = fileKeys.current;
       for (const r of results) {
-        // The same file twice would only double every login
-        if (r.items.length > 0 && r.fileKey && seen.has(r.fileKey)) {
-          addedWarnings.push(`"${r.fileName}" has the same logins as a file that’s already loaded, so it wasn’t added again.`);
+        // The same file twice would only double every login. The second check is for one that was still being read when everything was cleared
+        if (r.alreadyOpen || (r.items.length > 0 && r.fileKey && seen.has(r.fileKey))) {
+          addedWarnings.push(`"${r.fileName}" is the same as a file you already have open, so it wasn’t added again.`);
           continue;
         }
         if (r.items.length > 0 && r.fileKey) seen.add(r.fileKey);

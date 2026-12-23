@@ -1343,6 +1343,12 @@ describe("a password never turns up where it shouldn't", () => {
     for (const name of ["user_password", "user_old_password", "user_pin", "user_token"]) {
       expect((await holding([password, { name, fieldType: "T", value: "P@ss.example" }]))[0]).toMatchObject({ username: "", _extras: ["extra fields"] });
     }
+    // A password box is never the username, whatever it's called and whether or not 1Password has marked it
+    expect((await holding([{ name: "user", fieldType: "P", value: SECRET }, { name: "email", fieldType: "E", value: "sam@x.example" }]))[0]).toMatchObject({ username: "sam@x.example" });
+    // Buttons and hidden boxes only count when there's nothing else
+    const button = { name: "user_login", fieldType: "B", value: "Sign in" };
+    expect((await holding([password, button, { name: "email", fieldType: "E", value: "sam@x.example" }]))[0]).toMatchObject({ username: "sam@x.example" });
+    expect((await holding([password, { ...button, value: "sam" }]))[0]).toMatchObject({ username: "sam" });
     // With no other password, and no sign it's an email box, this could be a password with an @ in it
     expect((await holding([{ name: "user_sifre", fieldType: "T", value: "P@ss.hush" }]))[0]).toMatchObject({ username: "" });
   });
@@ -1357,6 +1363,10 @@ describe("a password never turns up where it shouldn't", () => {
     `https://sam\uFF1A${SECRET}\uFF20shop.example/`, `https://sam:${SECRET}`, `sam:${SECRET}`, `sam:x@${SECRET}`, `sam:${SECRET}@shop.example`, `https://sam@nas:${SECRET}`, `https://shop.example/sam%3A${SECRET}%40nas.example`,
     `https://shop.example/a?loginuse=admin&loginpas=${SECRET}`, `https://shop.example/a?pw=${SECRET}`, `https://shop.example/a?p=${SECRET}`, `https://shop.example/a?${SECRET}`, `https://shop.example/a#${SECRET}`, `https://shop.example/a#sam:${SECRET}`,
     `https://shop.example/a;user=sam;password=${SECRET}`, `https://shop.example/a;${SECRET}`, `https://shop.example/a/password=${SECRET}/b`, `https://shop.example/#/a/password=${SECRET}`, `https://sam?1:${SECRET}@shop.example/`,
+    `https://nas.example:P@${SECRET}`, `https://nas.example:P@${SECRET}:80/a`, `https://nas.example:P@${SECRET}./`, `ssh://nas.example:%3Bx@${SECRET}%/`, `ssh://${SECRET}%40nas.example`, `https://nas.example/login!${SECRET}`, `https://nas.example$${SECRET}`,
+    `https://nas.example\t${SECRET}`, `https://nas.example\n${SECRET}/a`, `ssh://nas.example\t${SECRET}`, `nas.example\r\n${SECRET}`, `https://nas.example\u00ad${SECRET}`, `https://nas.example\u200b${SECRET}`, `https://nas.example\u2060${SECRET}/`, `androidapp://com.shop.app\t${SECRET}`,
+    `https://sam:x@${SECRET}\ufe6bnas.example`, `ssh://sam:@${SECRET}\ufe6bnas.example`, `https://sam\ufe55${SECRET}\ufe6bnas.example`, `iosapp://[::1]?p=${SECRET}]`, `android://sam:/${SECRET}@com.shop.app`,
+    `android://sam:${SECRET}@com.shop.app`, `iosapp://sam:\\${SECRET}@com.shop.app/a`, `androidapp://sam@corp.example:${SECRET}@com.shop.app`, `androidapp://sam:x%40${SECRET}`,
     `sqlserver://db.example;user=sa;password=${SECRET}`, `sqlserver://db.example:1433;user=sa;password=${SECRET}`, `sqlserver://db.example\\SQLEXPRESS;user=sa;password=${SECRET}`, `sqlserver://db.example;user=sa;password=P@${SECRET}`, `sqlserver://db.example:1433;user=sa;password=P@${SECRET}`,
     `https://nas.example;password=${SECRET}`, `https://nas.example&user=sam&pass=${SECRET}`, `https://nas.example,pw=${SECRET}`, `https://nas.example=${SECRET}`, `https://nas.example|${SECRET}`, `https://nas.example;${SECRET}`, `https://nas.example\uff1bpw=${SECRET}`, `https://nas.example pw=${SECRET}`,
     `https://nas.example%3Fpw%3D${SECRET}`, `ssh://nas.example%3Bpw%3D${SECRET}`, `ssh://nas.example%3Bpw%3DP@${SECRET}`, `rtsp://192.168.1.10;user=admin;password=${SECRET}`, `ldap://dir.example;bindpw=${SECRET}`, `ldap://[::1];bindpw=${SECRET}`, `https://nas.example:bad/x;password=P@${SECRET}`,
@@ -1402,6 +1412,10 @@ describe("a password never turns up where it shouldn't", () => {
       ["https://shop.example/a/id=1/b", "shop.example/a"],
       ["My Shop", "My Shop"],
       ["Marks & Spencer", "Marks & Spencer"],
+      ["https://sam:pw@localhost:8080/a", "localhost:8080/a"],
+      ["https://sam:pw@nas/", "Website hidden, as there might be a password in it"],
+      ["ssh://sam%3Apw%40nas.example", "Website hidden, as there might be a password in it"],
+      ["https://sam:pw@192.168.1.10:5000/a", "192.168.1.10:5000/a"],
       ["Tesco (Groceries), home", "Tesco (Groceries), home"],
       ["https://nas.example;password=x", "nas.example"],
       ["sqlserver://db.example\\SQLEXPRESS;user=sa;password=x", "db.example\\SQLEXPRESS"],
@@ -1430,6 +1444,10 @@ describe("a password never turns up where it shouldn't", () => {
     for (const [password, url] of [["Hush/22", "http://tv.example:8080/live/sam/Hush/22/12.ts"], ["Hush:22", "http://tv.example:8080/live/sam/Hush:22/12.ts"], ["Hush-22", "http://tv.example:8080/live/sam/x_Hush-22.ts"], ["Hush#22", "http://tv.example:8080/live/sam/Hush%2322/12.ts"]] as const) {
       expect(shownAddress(url, password)).toBe("tv.example:8080/live/sam");
     }
+    // Two that only look the same because a part of each was left off are still pointed out
+    const portals = ["north", "south"].map((team, i) => ({ id: `${i}`, url: `https://portal.example/acme-${team}`, username: "sam", _secretPassword: "acme" }));
+    expect(portals.map((one) => shownAddress(one.url, "acme"))).toEqual(["portal.example", "portal.example"]);
+    expect([...differentEndings(portals).values()]).toEqual(["(hidden)", "(hidden)"]);
     const live = ["Hush-22", "Hush-23"].map((password, i) => ({ id: `${i}`, url: `https://tv.example/#/live/sam/${password}`, username: "sam", _secretPassword: password }));
     expect([...differentEndings(live).values()]).toEqual(["(hidden)", "(hidden)"]);
     expect([...differentEndings([{ ...live[0]!, url: "https://tv.example/#/live/x%2322" }, live[1]!]).values()]).toEqual(["#(hidden)", "(hidden)"]);
