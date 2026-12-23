@@ -43,13 +43,13 @@ export const PERSONAL_EMAIL_DOMAINS = new Set([
 
 // Each one has to be a whole part of the path, so /join is a sign up page and /joinery-courses isn't.
 const JUNK_PATH_PATTERNS: { re: RegExp; reason: string }[] = [
-  { re: /\/(sign-?up|register|registration|create-?account|join|onboard(ing)?)(?=[/.]|$)/i, reason: "Sign up page" },
+  { re: /\/(sign-?up|register|registration|create-?account|join|onboard(ing)?)(?=[/.]|$)/i, reason: "Saved on a sign-up page" },
   {
     re: /\/((password-?)?reset(-?password)?|forgot(ten)?(-?password)?|recover(y|-?password)?|(lost|set|new)-?password)(?=[/.]|$)/i,
-    reason: "Password reset page",
+    reason: "Saved on a password reset page",
   },
-  { re: /\/(verify(-?email)?|confirm-?email|activate|magic-?link|callback)(?=[/.]|$)/i, reason: "One time link" },
-  { re: /\/(log-?out|sign-?out|logged-?out|session-?expired)(?=[/.]|$)/i, reason: "Sign out page" },
+  { re: /\/(verify(-?email)?|confirm-?email|activate|magic-?link|callback)(?=[/.]|$)/i, reason: "A link that only works once" },
+  { re: /\/(log-?out|sign-?out|logged-?out|session-?expired)(?=[/.]|$)/i, reason: "Saved on a sign out page" },
 ];
 
 /** How password managers write down a phone app instead of a website. */
@@ -83,11 +83,12 @@ export function extractHost(rawUrl: string): string {
   }
 }
 
-const DOMAIN_ALIASES: Record<string, string> = {
-  "chatgpt.com": "openai.com",
-  "twitter.com": "x.com",
-  "googlemail.com": "gmail.com",
-};
+// A Map, because a plain object also answers to names it was never given, such as "constructor"
+const DOMAIN_ALIASES = new Map([
+  ["chatgpt.com", "openai.com"],
+  ["twitter.com", "x.com"],
+  ["googlemail.com", "gmail.com"],
+]);
 
 function siteOf(host: string): string {
   if (host === "localhost" || isIpHost(host)) return host;
@@ -103,7 +104,7 @@ export function getCanonicalDomain(rawUrl: string): string {
   const host = extractHost(rawUrl);
   if (!host) return "";
   const site = siteOf(host);
-  return DOMAIN_ALIASES[site] ?? site;
+  return DOMAIN_ALIASES.get(site) ?? site;
 }
 
 /** Names companies put in front of their own address for signing in. */
@@ -146,7 +147,7 @@ export function detectJunkReasons(url: string, username: string, title: string):
   const host = extractHost(trimmedUrl);
 
   if (!trimmedUrl && !username.trim()) {
-    reasons.push("Missing website and username");
+    reasons.push("No website or username");
     return reasons;
   }
 
@@ -163,10 +164,10 @@ export function detectJunkReasons(url: string, username: string, title: string):
     /^10\./.test(host) ||
     /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
   ) {
-    reasons.push("Local or private network address");
+    reasons.push("On your own computer or home network");
   } else if (/(^|\.)(staging|dev|test|qa|sandbox|preview|ngrok|trycloudflare)\./i.test(host) && !/^(staging|dev|test|qa|sandbox|preview)\./.test(siteOf(host))) {
     // dev.to and test.com are real websites, so only the part in front of the website counts
-    reasons.push("Staging or test site");
+    reasons.push("Test website");
   }
 
   if (trimmedUrl) {
@@ -180,15 +181,15 @@ export function detectJunkReasons(url: string, username: string, title: string):
         }
       }
       if (u.port && !["80", "443"].includes(u.port)) {
-        reasons.push(`Unusual address (port ${u.port})`);
+        reasons.push("Unusual web address");
       }
     } catch {
-      if (!host) reasons.push("Broken or unreadable URL");
+      if (!host) reasons.push("The web address doesn't work");
     }
   }
 
   if (!username.trim() && /^(untitled|login|password|saved password)$/i.test(title.trim())) {
-    reasons.push("Blank placeholder entry");
+    reasons.push("Saved with no details");
   }
 
   return reasons;
@@ -196,4 +197,44 @@ export function detectJunkReasons(url: string, username: string, title: string):
 
 export function normalizeUsername(username: string): string {
   return username.trim().toLowerCase();
+}
+
+/** An address without the parts nobody reads. Reset links can hold a long code, so everything after ? or # goes. */
+export const shortAddress = (url: string): string =>
+  url.replace(/^[a-z][a-z0-9+.-]*:\/\/(www\.)?/i, "").replace(/[?#].*$/s, "").replace(/\/$/, "");
+
+const SECRET_NAME = /token|code|key|secret|reset|otp|pass|pwd|sig|auth|session|sid|ticket|hash|nonce|state|verif|confirm|invite/i;
+const looksSecret = (value: string) => value.length > 24 || (value.length >= 12 && /\d/.test(value));
+
+/** What shortAddress leaves off, with anything that could be a reset code swapped for the word hidden. */
+export function addressEnding(url: string): string {
+  const at = url.search(/[?#]/);
+  if (at < 0) return "";
+  const ending = url.slice(at).replace(/[^?#&]+/g, (part) => {
+    const equals = part.indexOf("=");
+    const name = part.slice(0, equals + 1);
+    const value = part.slice(equals + 1);
+    if (SECRET_NAME.test(equals < 0 ? part : name) || value.split("/").some(looksSecret)) return `${name.length > 40 ? "" : name}(hidden)`;
+    return part;
+  });
+  return ending.length > 80 ? `${ending.slice(0, 80)}...` : ending;
+}
+
+/**
+ * Logins that would look the same on screen but have different addresses, with what's on the end of each one.
+ * Without this, /login?tenant=a and /login?tenant=b look like copies, and somebody could bin one they need.
+ */
+export function differentEndings(items: { id: string; url: string; username: string }[]): Map<string, string> {
+  const alike = new Map<string, typeof items>();
+  for (const item of items) {
+    const key = `${shortAddress(item.url).toLowerCase()} ${normalizeUsername(item.username)}`;
+    alike.set(key, [...(alike.get(key) ?? []), item]);
+  }
+  const endings = new Map<string, string>();
+  for (const group of alike.values()) {
+    const rest = (url: string) => /[?#].*$/s.exec(url)?.[0] ?? "";
+    if (new Set(group.map((item) => rest(item.url))).size < 2) continue;
+    for (const item of group) endings.set(item.id, addressEnding(item.url));
+  }
+  return endings;
 }

@@ -2,9 +2,9 @@
 
 **Tidy up your saved passwords on your own computer. Free, open source, and it works with the Wi-Fi off.**
 
-[Download Keytidy](https://github.com/daviesadrian/keytidy/releases/latest/download/keytidy-offline.html) · [Getting started](docs/GETTING-STARTED.md) · [Moving to another app](docs/MOVING-MANAGERS.md) · [Help](docs/TROUBLESHOOTING.md)
+[Download Keytidy](https://github.com/daviesadrian/keytidy/releases/latest/download/keytidy-offline.html), [try it on our website](https://campfirelabs.co.uk/keytidy/) or [read how to get started](docs/GETTING-STARTED.md). There's also help with [moving to another app](docs/MOVING-MANAGERS.md) and [when something goes wrong](docs/TROUBLESHOOTING.md).
 
-![Keytidy showing three copies of the same Amazon login, with Keep, Move, Close first and Bin buttons beside each one](docs/images/keytidy.png)
+![Keytidy showing three copies of the same Amazon login, with Keep, Move, Close account and Bin beside each one](docs/images/keytidy.png)
 
 Most of us have hundreds of old logins spread across Chrome, an iPhone, a password manager and a job we left years ago. Keytidy puts them all on one page, spots the copies and the junk, and lets you decide what happens to each one. Then it gives you a clean file to put back.
 
@@ -18,10 +18,11 @@ It's a single web page that you save to your computer. There's no account, no se
 - [Cleaning up inside 1Password](#cleaning-up-inside-1password)
 - [Build it yourself](#build-it-yourself)
 - [Your responsibility](#your-responsibility)
+- [Who made this](#who-made-this)
 
 ## How it works
 
-1. **Download the page.** Save [`keytidy-offline.html`](https://github.com/daviesadrian/keytidy/releases/latest/download/keytidy-offline.html) and double-click it. It opens in your browser. We've tested it on a Mac in Chrome and in the engine Safari runs on. Other up to date browsers should be fine, but we haven't tried them yet. There's a made up example inside, so you can have a play before you use your own logins.
+1. **Download the page.** Save [`keytidy-offline.html`](https://github.com/daviesadrian/keytidy/releases/latest/download/keytidy-offline.html) and double-click it. It opens in your browser. We've tested it on a Mac in Chrome and in the engine Safari runs on. We haven't tried Firefox, Edge, Windows, a phone or anybody's real password file yet. There's a made up example inside, so you can have a play before you use your own logins.
 2. **Export your passwords.** Your browser or password manager can save them to a file. Keytidy shows you where the button is. Drop in one file, or several from different apps.
 3. **Go through the piles.** Keytidy sorts everything into four.
 4. **Save your clean file.** Import it into your password manager, check it worked, then delete the export files.
@@ -31,11 +32,11 @@ It's a single web page that you save to your computer. There's no account, no se
 | Pile | What's in it |
 | :--- | :--- |
 | **Duplicates** | The same website and username saved more than once. Keytidy tells you whether the passwords match, and what else is in each one. |
-| **Old Employer** | Logins using a work email address, or kept in a work folder. |
-| **Junk URLs** | Sign up pages, password reset links, test sites and your router. Some could be your only login for that site, so have a look first. |
+| **Old jobs** | Logins using a work email address, or kept in a work folder. |
+| **Junk** | Sign-up pages, password reset links, test sites and your router. Some could be your only login for that site, so have a look first. |
 | **Everyday** | Everything else. |
 
-Keytidy can bin exact copies in one go. It only does that when the login you're keeping is for the same website, username, password and 2FA code, and has everything else the copy holds, notes and passkeys included. If a copy has anything extra, it stays, and you decide. The name, the folder and settings like favourites can be different, because each app has its own. So can the page, if it's only a sign in page. An address like `portal.example/company-a` counts as something extra.
+Keytidy can bin exact copies in one go. It only does that when the login you're keeping is for the same website, username, password and 2FA code, and has everything else the copy holds, notes and passkeys included. If a copy has anything extra, it stays, and you decide. The name, the folder and settings like favourites can be different, because each app has its own. So can the page, if it's only a sign in page. Capital letters in a username are ignored, and so are the parts of an address that only say who's signing in, where you came from or where to go next. An address like `portal.example/company-a` counts as something extra.
 
 There's also a filter for weak passwords, and for passwords you've used on more than one website.
 
@@ -45,7 +46,7 @@ There's also a filter for weak passwords, and for passwords you've used on more 
 | :--- | :--- |
 | **Keep** | It goes into your clean file. Everything starts here, so nothing is binned unless you say so. |
 | **Move** | It goes into your clean file with a note of the folder or vault you want it in. |
-| **Close first** | It stays in your clean file, and goes on a checklist of accounts to close. |
+| **Close account** | It stays in your clean file, and goes on a checklist of accounts to close. |
 | **Bin** | It's left out of your clean file. |
 
 Deleting a saved password doesn't close the account behind it. The company still has your details. For 102 well known services, Keytidy has a link to the page where you close the account, with a note on how easy it is. Companies move these pages around, so [tell us](https://github.com/daviesadrian/keytidy/issues/new/choose) if one stops working.
@@ -55,12 +56,12 @@ Deleting a saved password doesn't close the account behind it. The company still
 | Key | What it does |
 | :---: | :--- |
 | `↑` `↓` | Previous or next login |
-| `K` `M` `C` `B` | Keep, Move, Close first, Bin |
+| `K` `M` `C` `B` | Keep, Move, Close account, Bin |
 | `1` to `4` | Switch pile |
 | `/` | Search |
 | `Z` | Undo |
 
-If the marked login is off the screen, the first press of a choice key only brings it into view. Press again to choose.
+The first press only shows you which login is marked, and it does the same if you've scrolled away from it. Press again to choose.
 
 ## Before you start
 
@@ -134,7 +135,7 @@ Get-FileHash $HOME\Downloads\keytidy-offline.html
 
 Your passwords, 2FA codes and notes are only ever held in the open page. Close the tab and they're gone.
 
-So you can take a break and come back, your browser remembers the choices you've made. It saves a scrambled code for each login with the choice beside it, codes for the files you had open, and the name of any folder you typed. The codes are worked out from the whole export file, and they can't be turned back into a login. It never saves a password, a username or a website. **Wipe session** clears it all.
+So you can take a break and come back, your browser remembers the choices you've made. It saves a scrambled code for each login with the choice beside it, codes for the files you had open, and the name of any folder you typed. The codes are worked out from the whole export file, and they can't be turned back into a login. It never saves a password, a username or a website. **Clear everything** wipes the lot.
 
 Your choices only come back for the same files, so a newer export starts fresh. If you had several open when you binned something, add all of them again before you bin anything else. Until you do, that login goes back to Keep, because the copy you were keeping might be in the missing one. If you carry on without it, you'll need to choose those again.
 
@@ -209,9 +210,9 @@ Keytidy is free, and you use it at your own risk.
 - **Closing an account is between you and that company.** Their pages and rules can change without us knowing.
 - **It isn't professional security advice.**
 
-As far as the law allows, Campfire Labs Ltd and anyone who has contributed to Keytidy aren't responsible for any loss or damage that comes from using it. That includes missing logins, being locked out of an account, and losing data or money as a result. Nothing here takes away rights you have by law, or limits any responsibility that the law says can't be limited.
+We aren't responsible for loss that comes from what you choose to bin or delete, from not keeping a backup, from a file you lose or share, or from another company's app or website. Keytidy is free, so we also can't cover a mistake in it that we didn't know about and couldn't reasonably have spotted. This applies to Campfire Labs Ltd and to anyone who has contributed. We don't limit our responsibility for death or injury caused by our carelessness, for fraud, or for anything else the law says we can't limit.
 
-The full legal wording is in the [licence](LICENSE).
+The [licence](LICENSE) has the standard open source wording. It doesn't take away rights you have by law.
 
 ## Licence
 
@@ -221,6 +222,8 @@ Some of the account closing links come from [JustDeleteMe](https://github.com/jd
 
 Keytidy isn't connected to or endorsed by Google, Apple, Bitwarden, 1Password or any other company it mentions. Their names belong to them.
 
----
+## Who made this
 
-Made in Swansea by [Campfire Labs](https://campfirelabs.co.uk/).
+[Campfire Labs](https://campfirelabs.co.uk/) is a small studio in Swansea that builds apps and websites. Keytidy is one of our free tools, and you can see [everything else we've made](https://campfirelabs.co.uk/products/), such as a [free website check](https://campfirelabs.co.uk/vela/).
+
+Got a fiddly job at work that needs a tool like this? [Tell us about it](https://campfirelabs.co.uk/work-with-us/).

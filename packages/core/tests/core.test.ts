@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  addressEnding,
   classifyVaultItems,
   computeTriageCounts,
   createSampleDemoVault,
+  differentEndings,
   exportBitwardenJson,
   exportCleanCsv,
   exportCloseFirstChecklistHtml,
@@ -83,6 +85,8 @@ describe("domain normalisation", () => {
     expect(getCanonicalDomain("https://m.amazon.co.uk/gp/login")).toBe("amazon.co.uk");
     expect(getCanonicalDomain("https://accounts.spotify.com/en/login")).toBe("spotify.com");
     expect(getCanonicalDomain("https://login.xero.com/identity")).toBe("xero.com");
+    // Names every plain object answers to. These once stopped the whole board from loading.
+    for (const odd of ["constructor", "toString", "__proto__", "valueOf"]) expect(getCanonicalDomain(odd)).toBe(odd.toLowerCase());
     expect(getCanonicalDomain("http://localhost:3000/login")).toBe("localhost");
     expect(getCanonicalDomain("http://192.168.1.1/")).toBe("192.168.1.1");
   });
@@ -351,7 +355,7 @@ describe("classification, deduplication, privacy & offline closure bundle", () =
 
     const checklist = exportCloseFirstChecklistHtml(classified.items, decisions);
     expect(checklist.count).toBe(1);
-    expect(checklist.html).toContain("Close Accounts First Checklist (1)");
+    expect(checklist.html).toContain("Accounts to close (1)");
   });
 
   test("offline closure directory resolves UK and global services without network", () => {
@@ -470,6 +474,36 @@ describe("security & data-preservation regressions", () => {
     const evernote = classified.items.find((c) => c.item.canonicalDomain === "evernote.com");
     expect(evernote?.reusedAcrossSitesCount).toBe(2);
     const localhost = classified.items.find((c) => c.item.canonicalDomain === "localhost");
-    expect(localhost?.weakPasswordReason).toBe("Common password");
+    expect(localhost?.weakPasswordReason).toBe("One of the most common passwords");
+  });
+});
+
+describe("logins that would look the same on screen", () => {
+  const login = (id: string, url: string, username = "sam@example.com") => ({ id, url, username });
+
+  test("says what's different on the end of the address", () => {
+    const found = differentEndings([
+      login("a", "https://portal.example.org/login?tenant=acme"),
+      login("b", "https://www.portal.example.org/login?tenant=beta", "SAM@example.com"),
+      login("c", "https://portal.example.org/login"),
+      login("d", "https://portal.example.org/login?tenant=acme", "someone-else"),
+      login("e", "https://shop.example.org/#/north"),
+    ]);
+    expect([...found]).toEqual([["a", "?tenant=acme"], ["b", "?tenant=beta"], ["c", ""]]);
+  });
+
+  test("leaves alone addresses that match", () => {
+    expect(differentEndings([login("a", "https://x.example/?a=1"), login("b", "http://www.x.example?a=1")]).size).toBe(0);
+  });
+
+  test("never shows a reset code, but still says there's a difference", () => {
+    for (const [url, shown] of [
+      ["https://x.example/r?token=abc", "?token=(hidden)"],
+      ["https://x.example/r?u=4f9a77c21be0", "?u=(hidden)"],
+      ["https://x.example/#/reset/abc", "#(hidden)"],
+      ["https://x.example/?team=north&code=1234", "?team=north&code=(hidden)"],
+      ["https://x.example/?averyveryverylongcodewithnonumbersinit", "?(hidden)"],
+    ] as const) expect(addressEnding(url)).toBe(shown);
+    expect(differentEndings([login("a", "https://x.example/r?token=abc"), login("b", "https://x.example/r?token=def")]).size).toBe(2);
   });
 });

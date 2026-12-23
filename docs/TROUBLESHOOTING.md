@@ -53,7 +53,7 @@ Press `Z` to undo. If you've already saved your clean file, change your choice a
 
 ### I closed the page. Are my choices gone?
 
-No. Open the same Keytidy file in the same browser and drop in the same exports. Your choices come back. If you had several open, add all of them before you bin anything else, because what you binned stays on Keep until they're all there. A new export counts as a new file, so it starts with everything on Keep. They won't if you use a private window, clear your browser's data or choose **Wipe session**.
+No. Open the same Keytidy file in the same browser and drop in the same exports. Your choices come back. If you had several open, add all of them before you bin anything else, because what you binned stays on Keep until they're all there. A new export counts as a new file, so it starts with everything on Keep. They won't if you use a private window, clear your browser's data or choose **Clear everything**.
 
 ### Can I use it on my phone?
 

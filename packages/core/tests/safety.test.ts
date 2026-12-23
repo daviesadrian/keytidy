@@ -548,7 +548,7 @@ describe("clean files", () => {
       "a.json",
     ).items;
     expect(whatIsLeftOut(items, {}, 0, "bitwarden")).toEqual([]);
-    expect(whatIsLeftOut(items, {}, 2, "chrome")).toEqual(["1 2FA code", "1 passkey", "1 login with extra details", "2 items that aren't logins"]);
+    expect(whatIsLeftOut(items, {}, 2, "chrome")).toEqual(["the 2FA codes for 1 login", "1 passkey", "1 login with extra details", "2 items that aren't logins"]);
     expect(whatIsLeftOut(items, { [items[1]!.id]: { action: "bin" } }, 0, "apple")).toEqual(["1 passkey"]);
   });
 });

@@ -42,71 +42,46 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 .kt-offline-page {
-  max-width: 1100px;
+  max-width: 1080px;
   margin: 0 auto;
-  padding: 28px 24px 64px;
-}
-.kt-offline-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding-bottom: 22px;
-  border-bottom: 1px solid rgba(16, 35, 26, 0.1);
+  padding: 20px 16px 56px;
 }
 .kt-offline-brand {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
 }
 .kt-offline-title {
   font-size: 19px;
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  line-height: 1.1;
-}
-.kt-offline-sub {
-  font-size: 12.5px;
-  color: #516359;
-  margin-top: 2px;
-}
-.kt-offline-badge {
-  font-size: 12.5px;
   font-weight: 700;
-  padding: 7px 14px;
-  border-radius: 999px;
-  background: #E8F4ED;
-  color: #245C42;
-  border: 1px solid rgba(36, 92, 66, 0.22);
 }
 .kt-offline-intro {
-  padding: 36px 0 28px;
-  max-width: 68ch;
+  padding: 32px 0 28px;
+  max-width: 66ch;
 }
 .kt-offline-intro h1 {
   margin: 0 0 12px;
-  font-size: clamp(28px, 4.2vw, 44px);
+  font-size: clamp(30px, 4.4vw, 46px);
   font-weight: 700;
   letter-spacing: -0.03em;
   line-height: 1.08;
 }
 .kt-offline-intro p {
-  margin: 0;
-  font-size: 16.5px;
-  line-height: 1.6;
-  color: #516359;
+  margin: 0 0 10px;
+  font-size: 17px;
+  line-height: 1.55;
 }
 .kt-offline-footer {
-  margin-top: 36px;
-  padding-top: 18px;
-  border-top: 1px solid rgba(16, 35, 26, 0.1);
+  margin-top: 28px;
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 10px;
-  font-size: 13px;
+  gap: 10px 24px;
+  font-size: 15px;
   color: #516359;
+}
+.kt-offline-footer a {
+  color: #245C42;
 }
 `;
 

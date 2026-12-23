@@ -1,4 +1,4 @@
-import type { ClassifiedItem, DecisionRecord, VaultItem } from "../types";
+import type { ClassifiedItem, ClosureDifficulty, DecisionRecord, VaultItem } from "../types";
 import { neededToArchive } from "../triage/safeBin";
 import { isSafeHttpUrl } from "../utils/hash";
 
@@ -460,9 +460,17 @@ export function exportOnePasswordCliScript(
   };
 }
 
+const EFFORT_WORDS: Record<ClosureDifficulty, string> = {
+  easy: "Easy",
+  medium: "A few steps",
+  hard: "Hard work",
+  limited: "Only for some people",
+  impossible: "They don't offer it",
+};
+
 /**
  * Generates a clean, self-contained printable/offline HTML checklist of every account
- * marked "Close Account First" with direct deletion links, strict CSP, and checkboxes.
+ * marked "Close account" with direct deletion links, strict CSP, and checkboxes.
  */
 export function exportCloseFirstChecklistHtml(
   classified: ClassifiedItem[],
@@ -475,15 +483,15 @@ export function exportCloseFirstChecklistHtml(
       const done = Boolean(decisions[ci.item.id]?.closedConfirmed);
       const guide = ci.closure;
       const safeUrl = guide?.url && isSafeHttpUrl(guide.url) ? guide.url : "";
-      const difficulty = guide ? guide.difficulty.toUpperCase() : "CHECK SITE";
-      const note = guide?.notes ?? "Sign in directly on the official website and check Account or Privacy settings.";
+      const difficulty = guide ? EFFORT_WORDS[guide.difficulty] : "Look on their website";
+      const note = guide?.notes ?? "Go to their website yourself, sign in, and look under Account or Privacy.";
       return `
       <tr>
         <td><input type="checkbox" ${done ? "checked" : ""} /></td>
         <td><strong>${escapeHtml(ci.item.title)}</strong><br/><span class="muted">${escapeHtml(ci.item.canonicalDomain || ci.item.url)}</span></td>
         <td>${escapeHtml(ci.item.username || "None")}</td>
         <td><span class="badge badge-${escapeHtml(guide?.difficulty ?? "medium")}">${escapeHtml(difficulty)}</span></td>
-        <td>${safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Open official closure page</a>` : "Open site settings directly"}<br/><span class="muted">${escapeHtml(note)}</span></td>
+        <td>${safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Open their page</a>` : "Look in your account settings"}<br/><span class="muted">${escapeHtml(note)}</span></td>
       </tr>`;
     })
     .join("\n");
@@ -494,18 +502,18 @@ export function exportCloseFirstChecklistHtml(
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';" />
-  <title>Accounts to close first (Keytidy)</title>
+  <title>Accounts to close (Keytidy)</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #FAF9F5; color: #10231A; margin: 0; padding: 32px 20px; line-height: 1.5; }
     .wrap { max-width: 960px; margin: 0 auto; background: #FFFFFF; border: 1px solid rgba(16,35,26,0.12); border-radius: 18px; padding: 28px; }
     h1 { margin: 0 0 8px; font-size: 26px; letter-spacing: -0.02em; }
     p.lead { margin: 0 0 24px; color: #516359; }
-    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    table { width: 100%; border-collapse: collapse; font-size: 15px; }
     th, td { text-align: left; padding: 12px 10px; border-bottom: 1px solid rgba(16,35,26,0.09); vertical-align: top; }
-    th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: #516359; }
+    th { font-size: 14px; color: #516359; }
     a { color: #245C42; font-weight: 600; }
-    .muted { color: #516359; font-size: 12.5px; }
-    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+    .muted { color: #516359; font-size: 14px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 13px; font-weight: 600; }
     .badge-easy { background: #E3F5E8; color: #1B6B3A; }
     .badge-medium, .badge-limited { background: #FEF3DC; color: #9A5B00; }
     .badge-hard, .badge-impossible { background: #FDE8EC; color: #A61D3D; }
@@ -513,14 +521,14 @@ export function exportCloseFirstChecklistHtml(
 </head>
 <body>
   <div class="wrap">
-    <h1>Close Accounts First Checklist (${closeItems.length})</h1>
-    <p class="lead">Generated offline by Keytidy by Campfire Labs. Close each account on the company's own website first, then delete the saved login from your password manager.</p>
+    <h1>Accounts to close (${closeItems.length})</h1>
+    <p class="lead">Close each account on the company's own website, then delete the login from your password app. Made on your computer by Keytidy, and there are no passwords in it.</p>
     <table>
       <thead>
-        <tr><th>Done</th><th>Account</th><th>Username</th><th>Effort</th><th>Official Closure Link</th></tr>
+        <tr><th>Done</th><th>Account</th><th>Username</th><th>Effort</th><th>Where to close it</th></tr>
       </thead>
       <tbody>
-        ${rows || '<tr><td colspan="5">No accounts marked Close Account First yet.</td></tr>'}
+        ${rows || '<tr><td colspan="5">Nothing marked to close yet.</td></tr>'}
       </tbody>
     </table>
   </div>
