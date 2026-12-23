@@ -4,19 +4,12 @@ import {
   classifyVaultItems,
   computeTriageCounts,
   createSampleDemoVault,
-  describeExtras,
-  exportBitwardenJson,
-  exportCleanCsv,
-  exportCloseFirstChecklistHtml,
-  exportOnePasswordCliScript,
-  isSafeHttpUrl,
   parseBrowserFiles,
   parseStoredDecisions,
   planCopyBins,
   planJunkBins,
   recordChoices,
   serializeDecisions,
-  whatIsLeftOut,
   type ClassificationResult,
   type ClassifiedItem,
   type DecisionRecord,
@@ -25,114 +18,31 @@ import {
   type TriageTab,
   type VaultItem,
 } from "../../core/src/index";
-import {
-  BriefcaseIcon,
-  CheckIcon,
-  CloseXIcon,
-  DoorOutIcon,
-  DownloadIcon,
-  ExternalIcon,
-  FolderMoveIcon,
-  GitHubIcon,
-  HelpCircleIcon,
-  KeyIcon,
-  LayersIcon,
-  SearchIcon,
-  ShieldLockIcon,
-  SparkleBroomIcon,
-  UndoIcon,
-  UploadIcon,
-  WifiOffIcon,
-} from "./icons";
+import { EXPORT_GUIDES } from "./guides";
+import { SearchIcon, UndoIcon } from "./icons";
+import { LoginRow } from "./LoginRow";
+import { SaveFiles } from "./SaveFiles";
 
 const DECISIONS_STORAGE_ID = "keytidy_decisions_v1";
 
-const EXPORT_GUIDES = [
-  {
-    id: "chrome",
-    label: "Google / Chrome",
-    steps: [
-      "Go to passwords.google.com and choose Settings.",
-      "Beside Export passwords, choose Download file.",
-      "Drop the .csv file above.",
-    ],
-    tip: "Brave is much the same. In Edge, open the menu, choose Passwords, then the three dots and Export passwords.",
-  },
-  {
-    id: "apple",
-    label: "Apple Passwords",
-    steps: [
-      "Open the Passwords app on your Mac.",
-      "In the menu bar, choose File, then Export All Passwords to File.",
-      "Drop the .csv file above. Your 2FA codes come with it.",
-    ],
-    tip: "Save the file somewhere that doesn't copy itself to iCloud. To put your clean file back, choose File, then Import Passwords from File.",
-  },
-  {
-    id: "bitwarden",
-    label: "Bitwarden",
-    steps: [
-      "In the web vault, choose Settings, then Export. In the desktop app, choose Export in the menu bar.",
-      "Pick .json, not the encrypted one, so your 2FA codes, cards, notes and passkeys come with it.",
-      "Drop the .json file above.",
-    ],
-    tip: "Importing adds to your vault and doesn't replace it. If you only binned a few, delete those in Bitwarden by hand. To start clean, save a backup and a .zip with attachments, empty your vault, import your clean file, then check it.",
-  },
-  {
-    id: "1password",
-    label: "1Password",
-    steps: [
-      "In the 1Password desktop app, choose File, then Export, and pick your account.",
-      "Choose 1PUX, which holds more than the CSV.",
-      "Drop the .1pux file above. To tidy up inside 1Password, save the 1Password script at the end. It only shows you the plan until you tell it to go ahead.",
-    ],
-    tip: "Moving other logins into 1Password? Save the Apple CSV, then in 1Password choose File, Import and Safari. It can't open a plain Bitwarden .json. Check your 2FA codes came across before you delete anything.",
-  },
-  {
-    id: "other",
-    label: "LastPass / Proton / Other",
-    steps: [
-      "Look for Export in the settings and choose CSV. Keytidy reads the CSV from LastPass, Dashlane, Firefox, NordPass and Proton Pass.",
-      "Drop the .csv file above. Add your Chrome or Apple export too, and Keytidy will find copies across them.",
-      "Go through the piles, then save the clean file that suits your new password manager.",
-    ],
-    tip: "Keytidy leaves out any file it can't read safely, and tells you why. Check your logins work in the new app before you delete the old one.",
-  },
-] as const;
+/** How many logins to show before the Show more button. */
+const FIRST_FEW = 9;
+const EACH_MORE = 30;
 
 const TAB_META: { id: TriageTab; label: string; desc: string }[] = [
-  { id: "duplicates", label: "Duplicates", desc: "Same site & username across imports" },
-  { id: "old_employer", label: "Old Employer", desc: "Past work email & company vaults" },
-  { id: "junk_urls", label: "Junk URLs", desc: "Sign up, reset & test addresses" },
-  { id: "everyday", label: "Everyday", desc: "Active logins & forgotten trials" },
+  { id: "duplicates", label: "Duplicates", desc: "Saved more than once" },
+  { id: "old_employer", label: "Old jobs", desc: "Logins with a work email" },
+  { id: "junk_urls", label: "Junk", desc: "Sign up pages, old reset links and test sites" },
+  { id: "everyday", label: "Everyday", desc: "Everything else" },
 ];
 
-function triggerDownload(filename: string, content: string, mime: string) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+function isSafeDownloadHref(href: string | undefined): boolean {
+  return Boolean(href && /^(\/|https?:\/\/)/i.test(href.trim()));
 }
 
 /** An old and a new export often hold the same cards and notes. Only exact repeats are dropped. */
 function withoutRepeats(list: Record<string, unknown>[]): Record<string, unknown>[] {
   return [...new Map(list.map((one) => [JSON.stringify(one), one])).values()];
-}
-
-/** Says what else is in a login, so nobody bins a passkey without knowing. */
-function AlsoHolds({ item }: { item: VaultItem }) {
-  const extras = describeExtras(item);
-  if (item._fullNotes?.trim()) extras.unshift("notes");
-  return extras.length > 0 ? <span className="kt-tag">Also holds {extras.join(", ")}</span> : null;
-}
-
-function LeftOut({ things }: { things: string[] }) {
-  return things.length > 0 ? <p className="kt-left-out">Won't hold {things.join(", ")}.</p> : null;
 }
 
 const markedRow = (list: HTMLElement | null) => list?.querySelector<HTMLElement>('.kt-row[data-focused="true"]');
@@ -146,36 +56,16 @@ function isOnScreen(row: HTMLElement): boolean {
   });
 }
 
-function monogramFor(title: string, domain: string): string {
-  const source = (domain || title || "?").replace(/^www\./, "").trim();
-  return source.slice(0, 2).toUpperCase();
-}
-
-function isSafeDownloadHref(href: string | undefined): boolean {
-  if (!href) return false;
-  return /^(\/|https?:\/\/)/i.test(href.trim());
-}
-
 export interface KeytidyBoardProps {
-  /** Initial mode: "sample" on the public marketing page, "local" inside keytidy-offline.html. */
+  /** Which half to open first. The website opens the example, the download opens your own passwords. */
   initialMode?: "sample" | "local";
-  /** True when compiled inside standalone keytidy-offline.html with CSP connect-src 'none'. */
+  /** True in keytidy-offline.html, where the board is the whole page. */
   standaloneOffline?: boolean;
-  /** Optional href to download keytidy-offline.html when embedded on the website. */
+  /** Where to download Keytidy, when the board is on a website. */
   offlineDownloadHref?: string;
-  /** Optional public GitHub repository URL for the top-bar GitHub icon link. */
-  githubRepoUrl?: string;
-  /** Optional in-page anchor (e.g. "#journeys") for the "How to use" quick button. */
-  helpHref?: string;
 }
 
-export default function KeytidyBoard({
-  initialMode = "sample",
-  standaloneOffline = false,
-  offlineDownloadHref,
-  githubRepoUrl = "https://github.com/daviesadrian/keytidy",
-  helpHref,
-}: KeytidyBoardProps) {
+export default function KeytidyBoard({ initialMode = "sample", standaloneOffline = false, offlineDownloadHref }: KeytidyBoardProps) {
   const [mode, setMode] = useState<"sample" | "local">(initialMode);
   const [sampleItems] = useState<VaultItem[]>(() => createSampleDemoVault());
   const [localItems, setLocalItems] = useState<VaultItem[]>([]);
@@ -184,7 +74,6 @@ export default function KeytidyBoard({
   const [bitwardenCollections, setBitwardenCollections] = useState<Record<string, unknown>[]>([]);
   const [loadedFiles, setLoadedFiles] = useState<{ key?: string; name: string; count: number; label: string }[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
-  const [exportNotice, setExportNotice] = useState<string>("");
 
   const [classification, setClassification] = useState<ClassificationResult | null>(null);
   const [classifyError, setClassifyError] = useState<string>("");
@@ -198,35 +87,34 @@ export default function KeytidyBoard({
 
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [showTrustInfo, setShowTrustInfo] = useState(false);
-  const [showGuide, setShowGuide] = useState(standaloneOffline);
-  const [guideTab, setGuideTab] = useState<(typeof EXPORT_GUIDES)[number]["id"]>("chrome");
+  const [showGuide, setShowGuide] = useState(true);
+  const [guideTab, setGuideTab] = useState("chrome");
   const [dragging, setDragging] = useState(false);
   const [showReview, setShowReview] = useState(false);
   const [extraEmployerInput, setExtraEmployerInput] = useState("");
   const [extraEmployers, setExtraEmployers] = useState<string[]>([]);
-  const [defaultMoveVault, setDefaultMoveVault] = useState("Old Employer Archive");
+  const [defaultMoveVault, setDefaultMoveVault] = useState("Old job");
   const [risksOnly, setRisksOnly] = useState(false);
-  const [isOfflineNow, setIsOfflineNow] = useState(false);
+  const [limit, setLimit] = useState(FIRST_FEW);
+  const [sureToClear, setSureToClear] = useState(false);
+  const [usingKeys, setUsingKeys] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const inUse = useRef(standaloneOffline); // on a website, the shortcuts wait until somebody has touched the board
   const movedByKey = useRef(false);
   const fileKeys = useRef(new Set<string>()); // kept outside of state, so two drops at once can't add the same file twice
 
-  // Live air-gap detector (inspired by CyberChef & local-first web utilities)
   useEffect(() => {
-    const syncOnline = () => {
-      if (typeof navigator !== "undefined") setIsOfflineNow(navigator.onLine === false);
+    if (standaloneOffline) return;
+    const onPointerDown = (e: PointerEvent) => {
+      inUse.current = Boolean(rootRef.current?.contains(e.target as Node));
     };
-    syncOnline();
-    window.addEventListener("offline", syncOnline);
-    window.addEventListener("online", syncOnline);
-    return () => {
-      window.removeEventListener("offline", syncOnline);
-      window.removeEventListener("online", syncOnline);
-    };
-  }, []);
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [standaloneOffline]);
 
   const activeItems = mode === "sample" ? sampleItems : localItems;
   const openFiles = useMemo(() => new Set(loadedFiles.flatMap((f) => f.key ?? [])), [loadedFiles]);
@@ -265,7 +153,7 @@ export default function KeytidyBoard({
         if (!cancelled) setClassification(res);
       })
       .catch(() => {
-        if (!cancelled) setClassifyError("Could not classify these items in this browser. Try reloading the page.");
+        if (!cancelled) setClassifyError("Something went wrong sorting these. Try reloading the page.");
       });
     return () => {
       cancelled = true;
@@ -305,12 +193,13 @@ export default function KeytidyBoard({
 
   useEffect(() => {
     setFocusedIndex(0);
+    setLimit(FIRST_FEW);
   }, [activeTab, search, mode, risksOnly, classification]);
 
   // Clear undo stack when switching between sample and local modes
   useEffect(() => {
     setUndoStack([]);
-    setExportNotice("");
+    
   }, [mode]);
 
   const applyBatchDecisions = useCallback(
@@ -344,7 +233,12 @@ export default function KeytidyBoard({
     markedRow(listRef.current)?.scrollIntoView({ block: "nearest" });
   }, [focusedIndex]);
 
-  // Keyboard shortcuts for fast calm triage
+  // The save panel opens underneath the button, so bring it into view
+  useEffect(() => {
+    if (showReview) rootRef.current?.querySelector(".kt-save")?.scrollIntoView({ block: "start" });
+  }, [showReview]);
+
+  // Keyboard shortcuts, for people with a lot to get through
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -355,6 +249,8 @@ export default function KeytidyBoard({
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (target && target !== document.body && !rootRef.current?.contains(target)) return;
+      if (!inUse.current && !rootRef.current?.contains(target)) return;
 
       const key = e.key.toLowerCase();
       if (key === "/") {
@@ -375,16 +271,29 @@ export default function KeytidyBoard({
       }
 
       if (visibleItems.length === 0) return;
+      const isChoice = ["k", "m", "c", "b"].includes(key);
+      if (!usingKeys && (isChoice || key === "j" || e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        // The first press only shows which login is marked, so nobody makes a choice about one they haven't noticed
+        e.preventDefault();
+        setUsingKeys(true);
+        markedRow(listRef.current)?.scrollIntoView({ block: "nearest" });
+        return;
+      }
+      const goDown = () => {
+        movedByKey.current = true;
+        const next = Math.min(focusedIndex + 1, visibleItems.length - 1);
+        setFocusedIndex(next);
+        setLimit((l) => Math.max(l, next + 1));
+      };
 
       if (e.key === "ArrowDown" || key === "j") {
         e.preventDefault();
-        movedByKey.current = true;
-        setFocusedIndex((i) => Math.min(i + 1, visibleItems.length - 1));
+        goDown();
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         movedByKey.current = true;
         setFocusedIndex((i) => Math.max(i - 1, 0));
-      } else if (["k", "m", "c", "b"].includes(key)) {
+      } else if (isChoice) {
         const current = visibleItems[focusedIndex];
         const row = markedRow(listRef.current);
         if (!current || !row) return;
@@ -405,14 +314,13 @@ export default function KeytidyBoard({
           action,
           ...(action === "move" ? { targetVault: defaultMoveVault } : {}),
         });
-        movedByKey.current = true;
-        setFocusedIndex((i) => Math.min(i + 1, visibleItems.length - 1));
+        goDown();
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [visibleItems, focusedIndex, applyDecision, undoLast, defaultMoveVault]);
+  }, [visibleItems, focusedIndex, applyDecision, undoLast, defaultMoveVault, usingKeys]);
 
   const handleFiles = async (files: FileList | File[]) => {
     if (!files || files.length === 0) return;
@@ -451,7 +359,7 @@ export default function KeytidyBoard({
       setMode("local");
       setShowGuide(false);
     } catch {
-      setWarnings((prev) => [...prev, "Could not read one of the selected files. Try exporting unencrypted .csv, .json or .1pux."]);
+      setWarnings((prev) => [...prev, "Keytidy couldn't read one of those files. It needs a .csv, .json or .1pux that isn't encrypted."]);
     }
   };
 
@@ -471,7 +379,9 @@ export default function KeytidyBoard({
     };
   });
 
-  const wipeSession = () => {
+  const clearEverything = () => {
+    setSureToClear(false);
+    setShowGuide(true);
     fileKeys.current.clear();
     setLocalItems([]);
     setLoadedFiles([]);
@@ -482,7 +392,7 @@ export default function KeytidyBoard({
     setLocalDecisions({});
     setUndoStack([]);
     setShowReview(false);
-    setExportNotice("");
+    
     try {
       window.localStorage.removeItem(DECISIONS_STORAGE_ID);
     } catch {
@@ -518,40 +428,18 @@ export default function KeytidyBoard({
     setExtraEmployerInput("");
   };
 
-  const activeGuide = EXPORT_GUIDES.find((g) => g.id === guideTab) ?? EXPORT_GUIDES[0];
+  const activeGuide = EXPORT_GUIDES.find((g) => g.id === guideTab) ?? EXPORT_GUIDES[0]!;
   const safeOfflineHref = isSafeDownloadHref(offlineDownloadHref) ? offlineDownloadHref : undefined;
 
-  // Live DaisyDisk-inspired cleanliness meter (tracks resolved clutter across duplicates, old employer & junk)
-  const vaultHealth = useMemo(() => {
-    if (!classification || classification.totalItems === 0) {
-      return { tidyPct: 100, keepPct: 100, movePct: 0, closePct: 0, binPct: 0, resolvedClutter: 0, totalClutter: 0 };
-    }
-    const clutterIds = new Set<string>();
-    for (const g of classification.duplicateGroups) {
-      for (let i = 1; i < g.items.length; i++) clutterIds.add(g.items[i]!.item.id);
-    }
-    for (const ci of classification.byTab.old_employer) clutterIds.add(ci.item.id);
-    for (const ci of classification.byTab.junk_urls) clutterIds.add(ci.item.id);
+  // How far through the ones worth a look somebody is. The first of each set of copies doesn't count.
+  const progress = useMemo(() => {
+    const worthALook = new Set<string>();
+    for (const group of classification?.duplicateGroups ?? []) for (const ci of group.items.slice(1)) worthALook.add(ci.item.id);
+    for (const ci of [...(classification?.byTab.old_employer ?? []), ...(classification?.byTab.junk_urls ?? [])]) worthALook.add(ci.item.id);
+    return { total: worthALook.size, sorted: [...worthALook].filter((id) => decisions[id]).length };
+  }, [classification, decisions]);
 
-    let resolved = 0;
-    for (const id of clutterIds) {
-      if (decisions[id] && decisions[id]!.action !== "keep") resolved++;
-    }
-    const total = classification.totalItems;
-    const baseClean = Math.max(0, total - clutterIds.size);
-    const tidyPct = Math.round(((baseClean + resolved) / total) * 100);
-    return {
-      tidyPct,
-      keepPct: Math.round((counts.keep / total) * 100),
-      movePct: Math.round((counts.move / total) * 100),
-      closePct: Math.round((counts.close_first / total) * 100),
-      binPct: Math.round((counts.bin / total) * 100),
-      resolvedClutter: resolved,
-      totalClutter: clutterIds.size,
-    };
-  }, [classification, decisions, counts]);
-
-  // Grouped duplicate stacks for the Duplicates tab
+  // The copies, kept together
   const visibleDuplicateGroups = useMemo(() => {
     if (!classification || activeTab !== "duplicates") return [];
     const visibleIdSet = new Set(visibleItems.map((ci) => ci.item.id));
@@ -559,146 +447,85 @@ export default function KeytidyBoard({
       .map((g) => ({ ...g, items: g.items.filter((ci) => visibleIdSet.has(ci.item.id)) }))
       .filter((g) => g.items.length > 0);
   }, [classification, activeTab, visibleItems]);
+  const showGroups = !risksOnly && activeTab === "duplicates";
+  const groupsShown = visibleDuplicateGroups.filter((g) => (visibleIndex.get(g.items[0]!.item.id) ?? 0) < limit);
+  const shown = showGroups ? groupsShown.reduce((sum, g) => sum + g.items.length, 0) : Math.min(limit, visibleItems.length);
+  const notShown = visibleItems.length - shown;
+  const exactCopies = copyPlan.bins.length;
+  const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
+  const hasSomethingToClear = localItems.length > 0 || Object.keys(localDecisions).length > 0;
 
-  const tabIcon = (tab: TriageTab) => {
-    if (tab === "duplicates") return <LayersIcon size={15} />;
-    if (tab === "old_employer") return <BriefcaseIcon size={15} />;
-    if (tab === "junk_urls") return <SparkleBroomIcon size={15} />;
-    return <KeyIcon size={15} />;
+  const row = (ci: ClassifiedItem, inGroup: boolean) => {
+    const idx = visibleIndex.get(ci.item.id) ?? 0;
+    return (
+      <LoginRow
+        key={ci.item.id}
+        ci={ci}
+        choice={decisions[ci.item.id]}
+        inGroup={inGroup}
+        marked={usingKeys && idx === focusedIndex}
+        folder={defaultMoveVault}
+        onMark={() => setFocusedIndex(idx)}
+        onChoose={(choice) => applyDecision(ci.item.id, choice)}
+        onFolder={(name) => {
+          setDefaultMoveVault(name);
+          applyDecision(ci.item.id, { action: "move", targetVault: name }, false);
+        }}
+      />
+    );
   };
 
   return (
-    <div className="kt-root" role="region" aria-label="Keytidy password and account triage board">
-      {/* Top mode switcher + live zero-network trust badge */}
+    <div className="kt-root" role="region" aria-label="Keytidy" ref={rootRef}>
       <div className="kt-topbar">
-        <div className="kt-mode-group" role="tablist" aria-label="Board data source">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "sample"}
-            data-active={mode === "sample"}
-            className="kt-mode-btn"
-            onClick={() => setMode("sample")}
-          >
-            Sample mess (48 accounts)
+        <div className="kt-switch" role="group" aria-label="Whose logins to show">
+          <button type="button" aria-pressed={mode === "sample"} onClick={() => setMode("sample")}>
+            Made up example
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "local"}
-            data-active={mode === "local"}
-            className="kt-mode-btn"
-            onClick={() => setMode("local")}
-          >
-            <UploadIcon size={14} />
-            My files{localItems.length > 0 ? ` (${localItems.length})` : " (100% local)"}
+          <button type="button" aria-pressed={mode === "local"} onClick={() => setMode("local")}>
+            My passwords
           </button>
         </div>
-
-        <div className="kt-topbar-right">
-          <button
-            type="button"
-            className="kt-trust-pill"
-            data-airgapped={isOfflineNow}
-            aria-expanded={showTrustInfo}
-            onClick={() => setShowTrustInfo((v) => !v)}
-          >
-            {isOfflineNow || standaloneOffline ? <WifiOffIcon size={14} /> : <ShieldLockIcon size={14} />}
-            {isOfflineNow
-              ? "Your Wi-Fi is off"
-              : standaloneOffline
-                ? "Works offline · Nothing sent"
-                : "Nothing recorded · Stays on your device"}
-          </button>
-
-          {helpHref && /^#[a-z0-9_-]+$/i.test(helpHref) ? (
-            <a href={helpHref} className="kt-help-pill">
-              <HelpCircleIcon size={14} />
-              How to use
-            </a>
-          ) : (
-            <button
-              type="button"
-              className="kt-help-pill"
-              onClick={() => {
-                setMode("local");
-                setShowGuide((v) => !v);
-              }}
-            >
-              <HelpCircleIcon size={14} />
-              How to use
-            </button>
-          )}
-
-          {isSafeHttpUrl(githubRepoUrl) && (
-            <a
-              href={githubRepoUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="kt-github-btn"
-              title="Open Keytidy source code & guides on GitHub"
-              aria-label="Open Keytidy on GitHub"
-            >
-              <GitHubIcon size={17} />
-            </a>
-          )}
-        </div>
+        <button type="button" className="kt-text-btn" aria-expanded={showTrustInfo} onClick={() => setShowTrustInfo((v) => !v)}>
+          Is this private?
+        </button>
       </div>
 
-      {/* Friendly directional nudge in Sample Mode pointing straight to My Files */}
-      {mode === "sample" && (
-        <div className="kt-start-nudge">
-          <div className="kt-start-nudge-left">
-            <span className="kt-arrow-badge" aria-hidden="true">↑</span>
-            <span>
-              <strong>Ready to tidy your own passwords?</strong> Tap <strong>My files (100% local)</strong> above to drop exports from Google, Apple, Bitwarden, 1Password or others. We'll show you how, and nothing leaves your device.
-            </span>
-          </div>
-          <button
-            type="button"
-            className="kt-btn-lime"
-            style={{ minHeight: 38, padding: "6px 14px", fontSize: 13 }}
-            onClick={() => {
-              setMode("local");
-              setShowGuide(true);
-            }}
-          >
-            Open my files →
-          </button>
-        </div>
-      )}
-
       {showTrustInfo && (
-        <div className="kt-trust-banner">
-          <div>
-            <strong>We do not record anything:</strong> Your files, passwords, emails and choices stay strictly on your own device and never touch a Campfire Labs server. Duplicate checks compare one-way fingerprints in memory only. Your browser remembers your choices as scrambled codes, never passwords, until you choose Wipe session. You can verify 0 bytes are sent in browser DevTools
-            {safeOfflineHref ? (
-              <>
-                , or{" "}
-                <a href={safeOfflineHref} download="keytidy-offline.html" className="kt-closure-link">
-                  download keytidy-offline.html
-                </a>{" "}
-                and switch Wi-Fi off.
-              </>
-            ) : (
-              "."
-            )}
-          </div>
-          <button type="button" className="kt-btn-ghost" onClick={() => setShowTrustInfo(false)}>
-            Got it
-          </button>
+        <div className="kt-band">
+          <p>
+            Yes. Your logins stay on this page, on your own computer, and nothing is sent to us or anybody else. Close the page
+            and they're gone.
+          </p>
+          <p>
+            So you can take a break, your browser remembers the choices you've made. It keeps them as scrambled codes with no
+            passwords, usernames or websites, along with any folder name you've typed. Clear everything gets rid of them.
+          </p>
+          {safeOfflineHref && (
+            <p>
+              You can also{" "}
+              <a href={safeOfflineHref} className="kt-link">
+                download Keytidy
+              </a>{" "}
+              and use it with your Wi-Fi switched off.
+            </p>
+          )}
         </div>
       )}
 
-      {classifyError && (
-        <div className="kt-drop-wrap">
-          <div className="kt-warn-box">{classifyError}</div>
+      {mode === "sample" && (
+        <div className="kt-band">
+          <p>
+            Meet Sam, who we made up. Sam has {sampleItems.length} saved logins in a right old mess. Press anything you like, you
+            can't break it.
+          </p>
         </div>
       )}
 
-      {/* Local file drop zone & 3-click visual export guide */}
+      {classifyError && <p className="kt-warn kt-pad">{classifyError}</p>}
+
       {mode === "local" && (
-        <div className="kt-drop-wrap">
+        <div className="kt-mine">
           <div
             className="kt-dropzone"
             data-dragging={dragging}
@@ -713,785 +540,285 @@ export default function KeytidyBoard({
               if (e.dataTransfer.files?.length) handleFiles(e.dataTransfer.files);
             }}
           >
-            <UploadIcon size={24} />
             <p className="kt-drop-title">
               {localItems.length > 0
-                ? `${localItems.length} login${localItems.length === 1 ? "" : "s"} loaded locally from ${loadedFiles.length} file${loadedFiles.length === 1 ? "" : "s"}`
-                : "Drop exports from Chrome, Apple Passwords, Bitwarden or 1Password"}
+                ? `${localItems.length} login${localItems.length === 1 ? "" : "s"} from ${loadedFiles.length} file${loadedFiles.length === 1 ? "" : "s"}`
+                : "Drop your password file here"}
             </p>
-            <p className="kt-drop-sub">
-              Drop one file or several together (<code>.csv</code>, <code>.json</code>, <code>.1pux</code>). Everything stays on your device. We never see it.
-            </p>
+            {loadedFiles.length > 0 ? (
+              <ul className="kt-files">
+                {loadedFiles.map((f, idx) => (
+                  <li key={`${f.name}-${idx}`}>
+                    {f.name}, {f.count} from {f.label === "Chrome / Browser" ? "your browser" : f.label}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p>You can add several from different apps, which is the best way to find copies.</p>
+            )}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,.json,.1pux,text/csv,application/json"
+              multiple
+              hidden
+              aria-label="Password files"
+              onChange={(e) => {
+                if (e.target.files?.length) handleFiles(e.target.files);
+                e.target.value = "";
+              }}
+            />
             <div className="kt-drop-actions">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".csv,.json,.1pux,text/csv,application/json"
-                multiple
-                style={{ display: "none" }}
-                onChange={(e) => {
-                  if (e.target.files?.length) handleFiles(e.target.files);
-                  e.target.value = "";
-                }}
-              />
-              <button
-                type="button"
-                className="kt-btn-primary"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <UploadIcon size={15} />
-                {localItems.length > 0 ? "Add another export" : "Choose export files"}
+              <button type="button" className="kt-btn kt-btn-dark" onClick={() => fileInputRef.current?.click()}>
+                {localItems.length > 0 ? "Add another file" : "Choose a file"}
               </button>
-              <button
-                type="button"
-                className="kt-btn-ghost"
-                onClick={() => setShowGuide((v) => !v)}
-              >
-                {showGuide ? "Hide export guide" : "How to export"}
-              </button>
-              {(localItems.length > 0 || Object.keys(localDecisions).length > 0) && (
-                <button type="button" className="kt-btn-ghost" onClick={wipeSession}>
-                  Wipe session
+              {localItems.length > 0 && (
+                <button type="button" className="kt-btn" aria-expanded={showGuide} onClick={() => setShowGuide((v) => !v)}>
+                  {showGuide ? "Hide the instructions" : "How do I get the file?"}
                 </button>
               )}
-            </div>
-
-            {loadedFiles.length > 0 && (
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "center", marginTop: 6 }}>
-                {loadedFiles.map((f, idx) => (
-                  <span key={`${f.name}-${idx}`} className="kt-tag kt-tag-2fa kt-nums">
-                    {f.label}: {f.name} ({f.count})
-                  </span>
+              {hasSomethingToClear &&
+                (sureToClear ? (
+                  <>
+                    <button type="button" className="kt-btn kt-btn-warn" onClick={clearEverything}>
+                      Yes, clear it all
+                    </button>
+                    <button type="button" className="kt-btn" onClick={() => setSureToClear(false)}>
+                      No, leave it
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="kt-btn" onClick={() => setSureToClear(true)}>
+                    Clear everything
+                  </button>
                 ))}
-              </div>
-            )}
+            </div>
           </div>
 
           {onHoldCount > 0 && (
-            <div className="kt-warn-box">
+            <p className="kt-warn">
               {onHoldCount} login{onHoldCount === 1 ? "" : "s"} you binned before {onHoldCount === 1 ? "is" : "are"} back on Keep,
               because you had other files open at the time. Add all of those before you bin anything else, and your choices come
               back. Or carry on and choose again.
-            </div>
+            </p>
           )}
 
           {warnings.length > 0 && (
-            <div className="kt-warn-box">
+            <div className="kt-warn">
               {warnings.map((w, i) => (
-                <div key={i}>{w}</div>
+                <p key={i}>{w}</p>
               ))}
             </div>
           )}
 
           {showGuide && (
             <div className="kt-guide">
-              <div className="kt-guide-tabs">
+              <h3>How to get the file</h3>
+              <p>
+                Your browser or password app can save all your passwords into one file. They call it an export. Where are yours
+                now?
+              </p>
+              <div className="kt-guide-tabs" role="group" aria-label="Where your passwords are now">
                 {EXPORT_GUIDES.map((g) => (
-                  <button
-                    key={g.id}
-                    type="button"
-                    className="kt-guide-tab"
-                    data-active={guideTab === g.id}
-                    onClick={() => setGuideTab(g.id)}
-                  >
+                  <button key={g.id} type="button" aria-pressed={guideTab === g.id} onClick={() => setGuideTab(g.id)}>
                     {g.label}
                   </button>
                 ))}
               </div>
-              <ol className="kt-guide-steps">
+              <ol>
                 {activeGuide.steps.map((s) => (
                   <li key={s}>{s}</li>
                 ))}
               </ol>
-              <p className="kt-guide-tip">{activeGuide.tip}</p>
-              <div className="kt-passkey-box">
-                <strong>Heads up on Passkeys:</strong> Passkeys (the Face ID or fingerprint sign-ins) are not in the files Chrome, Apple Passwords or the 1Password desktop app export. Bitwarden's .json does hold them, and they stay in a clean Bitwarden .json. If you move to a different app, keep the old one until your passkeys work in the new one.
-              </div>
+              <p>{activeGuide.tip}</p>
+              <p className="kt-warn">
+                Look after that file. It has every password in it, and anybody who opens it can read them. Save it somewhere that
+                doesn't copy itself to iCloud, OneDrive or Google Drive, and delete it when you've finished.
+              </p>
             </div>
           )}
         </div>
       )}
 
-      {/* Smart Triage Tabs */}
       {activeItems.length > 0 && classification && (
         <>
-          {/* Live Visual Vault Cleanliness Bar */}
-          <div className="kt-meter-strip" aria-label="Vault cleanliness progress">
-            <div className="kt-meter-head">
-              <span className="kt-meter-score kt-nums">
-                Vault tidiness
-                <span className="kt-meter-badge">{vaultHealth.tidyPct}% tidy</span>
-              </span>
-              <span className="kt-nums" style={{ color: "var(--kt-mute)" }}>
-                {vaultHealth.resolvedClutter} of {vaultHealth.totalClutter} clutter items triaged · {counts.total} total logins
-              </span>
-            </div>
-            <div className="kt-meter-track" role="img" aria-label={`${counts.keep} keep, ${counts.move} move, ${counts.close_first} close first, ${counts.bin} bin`}>
-              {vaultHealth.keepPct > 0 && <div className="kt-meter-seg" style={{ width: `${vaultHealth.keepPct}%`, background: "var(--kt-forest)" }} />}
-              {vaultHealth.movePct > 0 && <div className="kt-meter-seg" style={{ width: `${vaultHealth.movePct}%`, background: "var(--kt-sky)" }} />}
-              {vaultHealth.closePct > 0 && <div className="kt-meter-seg" style={{ width: `${vaultHealth.closePct}%`, background: "var(--kt-ochre)" }} />}
-              {vaultHealth.binPct > 0 && <div className="kt-meter-seg" style={{ width: `${vaultHealth.binPct}%`, background: "var(--kt-rose)" }} />}
-            </div>
+          <div className="kt-piles" role="group" aria-label="Piles">
+            {TAB_META.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                aria-pressed={!risksOnly && activeTab === tab.id}
+                onClick={() => {
+                  setRisksOnly(false);
+                  setActiveTab(tab.id);
+                }}
+              >
+                <span className="kt-pile-count">{classification.byTab[tab.id].length}</span>
+                <span className="kt-pile-name">{tab.label}</span>
+                <span className="kt-pile-desc">{tab.desc}</span>
+              </button>
+            ))}
           </div>
 
-          <div className="kt-tabs-bar" role="tablist" aria-label="Smart triage tabs">
-            {TAB_META.map((tab, idx) => {
-              const tabCount = classification.byTab[tab.id].length;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === tab.id}
-                  data-active={activeTab === tab.id}
-                  className="kt-tab"
-                  onClick={() => {
-                    setRisksOnly(false);
-                    setActiveTab(tab.id);
-                  }}
-                >
-                  <div className="kt-tab-top">
-                    <span className="kt-tab-label">
-                      {tabIcon(tab.id)}
-                      {tab.label}
-                    </span>
-                    <span className="kt-tab-count kt-nums">{tabCount}</span>
-                  </div>
-                  <span className="kt-tab-desc">
-                    {tab.desc} ({idx + 1})
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Search & contextual batch actions */}
           <div className="kt-controls">
-            <div className="kt-search-wrap">
-              <SearchIcon size={15} className="kt-search-icon" />
-              <input
-                ref={searchInputRef}
-                type="search"
-                className="kt-search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter by site, email or vault (press /)"
-                aria-label="Filter logins"
-              />
-            </div>
+            <p className="kt-progress">
+              {progress.total === 0
+                ? "Nothing here looks out of place."
+                : progress.sorted === 0
+                  ? `${progress.total} ${plural(progress.total, "is", "are")} worth a look. They're all on Keep until you change them.`
+                  : `You've sorted ${progress.sorted} of the ${progress.total} worth a look.`}
+            </p>
 
-            <div className="kt-batch-strip">
-              {totalRiskCount > 0 && (
-                <button
-                  type="button"
-                  className="kt-chip-btn kt-nums"
-                  style={
-                    risksOnly
-                      ? { background: "var(--kt-rose-soft)", borderColor: "var(--kt-rose)", color: "var(--kt-rose)" }
-                      : undefined
-                  }
-                  onClick={() => setRisksOnly((v) => !v)}
-                >
-                  {risksOnly ? `Showing ${totalRiskCount} reused/weak risks ×` : `Reused & weak risks (${totalRiskCount})`}
+            <div className="kt-tools">
+              {showGroups && exactCopies > 0 && (
+                <button type="button" className="kt-btn" onClick={() => binThese(copyPlan.bins)}>
+                  Bin the {exactCopies === 1 ? "exact copy" : `${exactCopies} exact copies`}
                 </button>
               )}
-
-              {!risksOnly && activeTab === "duplicates" && copyPlan.bins.length > 0 && (
-                <button type="button" className="kt-chip-btn kt-nums" onClick={() => binThese(copyPlan.bins)}>
-                  Bin {copyPlan.bins.length} exact {copyPlan.bins.length === 1 ? "copy" : "copies"}
-                </button>
-              )}
-
-              {!risksOnly && activeTab === "old_employer" && (
-                <>
-                  {classification.detectedEmployerDomains.filter((emp) => undecidedAt(emp.domain).length > 0).map((emp) => (
-                    <button
-                      key={emp.domain}
-                      type="button"
-                      className="kt-chip-btn kt-nums"
-                      onClick={() => moveEmployerDomain(emp.domain)}
-                    >
-                      Move @{emp.domain} ({undecidedAt(emp.domain).length})
+              {!risksOnly &&
+                activeTab === "old_employer" &&
+                classification.detectedEmployerDomains
+                  .filter((emp) => undecidedAt(emp.domain).length > 0)
+                  .map((emp) => (
+                    <button key={emp.domain} type="button" className="kt-btn" onClick={() => moveEmployerDomain(emp.domain)}>
+                      Move {undecidedAt(emp.domain).length} from {emp.domain}
                     </button>
                   ))}
-                  <form onSubmit={addCustomEmployer} style={{ display: "inline-flex", gap: 6 }}>
-                    <input
-                      type="text"
-                      value={extraEmployerInput}
-                      onChange={(e) => setExtraEmployerInput(e.target.value)}
-                      placeholder="Add old work domain"
-                      aria-label="Add old employer domain"
-                      className="kt-vault-input"
-                      style={{ width: 165 }}
-                    />
-                    <button type="submit" className="kt-chip-btn">
-                      Add
-                    </button>
-                  </form>
-                </>
-              )}
-
               {!risksOnly && activeTab === "junk_urls" && junkPlan.bins.length > 0 && (
-                <button type="button" className="kt-chip-btn kt-nums" onClick={() => binThese(junkPlan.bins)}>
-                  Bin {junkPlan.bins.length} you have elsewhere
+                <button type="button" className="kt-btn" onClick={() => binThese(junkPlan.bins)}>
+                  Bin the {junkPlan.bins.length} you've got elsewhere
                 </button>
               )}
-
+              {totalRiskCount > 0 && (
+                <button type="button" className="kt-btn" aria-pressed={risksOnly} onClick={() => setRisksOnly((v) => !v)}>
+                  {risksOnly ? "Back to the piles" : `See ${totalRiskCount} weak or reused passwords`}
+                </button>
+              )}
               {undoStack.length > 0 && (
-                <button type="button" className="kt-btn-ghost" onClick={undoLast}>
-                  <UndoIcon size={14} /> Undo
+                <button type="button" className="kt-btn" onClick={undoLast}>
+                  <UndoIcon size={15} /> Undo
                 </button>
               )}
+              <label className="kt-search">
+                <SearchIcon size={16} />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Find a login"
+                  aria-label="Find a login"
+                />
+              </label>
             </div>
-          </div>
 
-          {!risksOnly && activeTab === "duplicates" && copyPlan.heldBack > 0 && (
-            <p className="kt-hint kt-nums">
-              {copyPlan.heldBack} {copyPlan.heldBack === 1 ? "copy has" : "copies have"} the same password but{" "}
-              {copyPlan.heldBack === 1 ? "holds" : "hold"} something the others don't, such as a note, a passkey or a
-              different address. Check {copyPlan.heldBack === 1 ? "it" : "those"} yourself.
-            </p>
-          )}
-          {!risksOnly && activeTab === "junk_urls" && junkPlan.heldBack > 0 && (
-            <p className="kt-hint kt-nums">
-              {junkPlan.heldBack} of these could be your only login for that site, so have a look before you bin{" "}
-              {junkPlan.heldBack === 1 ? "it" : "them"}.
-            </p>
-          )}
-
-          {/* Account rows (concentric grouped stack cards on Duplicates tab, clean rows elsewhere) */}
-          <div className="kt-list" ref={listRef}>
-            {visibleItems.length === 0 ? (
-              <div className="kt-empty">
-                {search.trim()
-                  ? `No accounts matched "${search.trim()}" in this tab.`
-                  : "Nothing needs attention in this tab."}
-              </div>
-            ) : !risksOnly && activeTab === "duplicates" && visibleDuplicateGroups.length > 0 ? (
-              visibleDuplicateGroups.map((group) => (
-                <div key={group.groupId} className="kt-dup-group">
-                  <div className="kt-dup-group-head">
-                    <div className="kt-dup-group-title">
-                      <span>{group.canonicalDomain}</span>
-                      <span className="kt-tag kt-nums">{group.items.length} logins</span>
-                      {group.allPasswordsIdentical ? (
-                        <span className="kt-tag kt-tag-same">Identical password</span>
-                      ) : (
-                        <span className="kt-tag kt-tag-diff">Passwords differ. Check before binning</span>
-                      )}
-                      <span style={{ fontSize: 12.5, fontWeight: 500, color: "var(--kt-mute)" }}>
-                        {group.username || "No username"}
-                      </span>
-                    </div>
-                    {planCopyBins([group], decisions).bins.length > 0 && (
-                      <button
-                        type="button"
-                        className="kt-chip-btn"
-                        onClick={() => binThese(planCopyBins([group], decisions).bins)}
-                      >
-                        Keep best, bin exact copies
-                      </button>
-                    )}
-                  </div>
-                  {group.items.map((ci) => {
-                    const idx = visibleIndex.get(ci.item.id) ?? 0;
-                    const dec = decisions[ci.item.id];
-                    const action: TriageAction = dec?.action ?? "keep";
-                    const isFocused = idx === focusedIndex;
-                    const safeClosureUrl = ci.closure && isSafeHttpUrl(ci.closure.url) ? ci.closure.url : undefined;
-
-                    return (
-                      <div
-                        key={`dup-${ci.item.id}`}
-                        className="kt-row"
-                        data-focused={isFocused}
-                        data-action={action}
-                        onClick={() => setFocusedIndex(idx)}
-                      >
-                        <div className="kt-row-main">
-                          <div className="kt-row-left">
-                            <div className="kt-monogram" aria-hidden="true">
-                              {monogramFor(ci.item.title, ci.item.canonicalDomain)}
-                            </div>
-                            <div style={{ minWidth: 0 }}>
-                              <div className="kt-item-title-line">
-                                <span className="kt-item-title">{ci.item.title}</span>
-                                <span className="kt-tag">{ci.item.sourceLabel}</span>
-                                {ci.item.hasTotp && <span className="kt-tag kt-tag-2fa">Has 2FA</span>}
-                            <AlsoHolds item={ci.item} />
-                              </div>
-                              <div className="kt-item-meta">
-                                <span>{ci.item.url || ci.item.canonicalDomain}</span>
-                                {ci.item.updatedAt && (
-                                  <>
-                                    <span>·</span>
-                                    <span className="kt-nums">Updated {ci.item.updatedAt}</span>
-                                  </>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="kt-pills" role="group" aria-label={`Action for ${ci.item.title}`}>
-                            <button type="button" className="kt-pill" data-kind="keep" data-selected={action === "keep"} onClick={() => applyDecision(ci.item.id, { action: "keep" })}>
-                              <CheckIcon size={13} /> Keep
-                            </button>
-                            <button type="button" className="kt-pill" data-kind="move" data-selected={action === "move"} onClick={() => applyDecision(ci.item.id, { action: "move", targetVault: dec?.targetVault || defaultMoveVault })}>
-                              <FolderMoveIcon size={13} /> Move
-                            </button>
-                            <button type="button" className="kt-pill" data-kind="close_first" data-selected={action === "close_first"} onClick={() => applyDecision(ci.item.id, { action: "close_first", closedConfirmed: dec?.closedConfirmed ?? false })}>
-                              <DoorOutIcon size={13} /> Close first
-                            </button>
-                            <button type="button" className="kt-pill" data-kind="bin" data-selected={action === "bin"} onClick={() => applyDecision(ci.item.id, { action: "bin" })}>
-                              <SparkleBroomIcon size={13} /> Bin
-                            </button>
-                          </div>
-                        </div>
-
-                        {action === "move" && (
-                          <div className="kt-inline-panel">
-                            <label style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                              <span>Move to vault or folder:</span>
-                              <input
-                                type="text"
-                                className="kt-vault-input"
-                                placeholder="Type a name"
-                                value={dec?.targetVault ?? defaultMoveVault}
-                                onChange={(e) => {
-                                  setDefaultMoveVault(e.target.value);
-                                  applyDecision(ci.item.id, { action: "move", targetVault: e.target.value }, false);
-                                }}
-                              />
-                            </label>
-                          </div>
-                        )}
-
-                        {action === "close_first" && (
-                          <div className="kt-inline-panel">
-                            <div style={{ flex: "1 1 280px" }}>
-                              {ci.closure && safeClosureUrl ? (
-                                <>
-                                  <strong>{ci.closure.name}</strong> ({ci.closure.difficulty} to close):{" "}
-                                  <a href={safeClosureUrl} target="_blank" rel="noopener noreferrer" className="kt-closure-link">
-                                    Open official closure page <ExternalIcon size={13} />
-                                  </a>
-                                  {ci.closure.notes && <div style={{ color: "var(--kt-mute)", marginTop: 3 }}>{ci.closure.notes}</div>}
-                                </>
-                              ) : (
-                                <span>
-                                  Not in the bundled directory yet. Sign in directly on <strong>{ci.item.canonicalDomain || "the company's website"}</strong> and check Account or Privacy settings.
-                                </span>
-                              )}
-                            </div>
-                            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600, cursor: "pointer" }}>
-                              <input
-                                type="checkbox"
-                                checked={Boolean(dec?.closedConfirmed)}
-                                onChange={(e) => applyDecision(ci.item.id, { action: "close_first", closedConfirmed: e.target.checked })}
-                              />
-                              Account closed on their site
-                            </label>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              ))
-            ) : (
-              visibleItems.map((ci, idx) => {
-                const dec = decisions[ci.item.id];
-                const action: TriageAction = dec?.action ?? "keep";
-                const isFocused = idx === focusedIndex;
-                const safeClosureUrl = ci.closure && isSafeHttpUrl(ci.closure.url) ? ci.closure.url : undefined;
-
-                return (
-                  <div
-                    key={`${activeTab}-${ci.item.id}`}
-                    className="kt-row"
-                    data-focused={isFocused}
-                    data-action={action}
-                    onClick={() => setFocusedIndex(idx)}
-                  >
-                    <div className="kt-row-main">
-                      <div className="kt-row-left">
-                        <div className="kt-monogram" aria-hidden="true">
-                          {monogramFor(ci.item.title, ci.item.canonicalDomain)}
-                        </div>
-                        <div style={{ minWidth: 0 }}>
-                          <div className="kt-item-title-line">
-                            <span className="kt-item-title">{ci.item.title}</span>
-                            <span className="kt-tag">{ci.item.sourceLabel}</span>
-                            {ci.item.hasTotp && <span className="kt-tag kt-tag-2fa">Has 2FA</span>}
-                            <AlsoHolds item={ci.item} />
-                            {ci.duplicateCount > 1 && ci.duplicatePasswordMatch === "same_password" && (
-                              <span className="kt-tag kt-tag-same kt-nums">
-                                {ci.duplicateCount} copies · same password
-                              </span>
-                            )}
-                            {ci.duplicateCount > 1 && ci.duplicatePasswordMatch === "different_password" && (
-                              <span className="kt-tag kt-tag-diff kt-nums">
-                                {ci.duplicateCount} copies · different passwords
-                              </span>
-                            )}
-                            {ci.junkReasons.map((reason) => (
-                              <span key={reason} className="kt-tag kt-tag-junk">
-                                {reason}
-                              </span>
-                            ))}
-                            {ci.reusedAcrossSitesCount > 0 && (
-                              <span className="kt-tag kt-tag-junk kt-nums">
-                                Reused on +{ci.reusedAcrossSitesCount} other site{ci.reusedAcrossSitesCount === 1 ? "" : "s"}
-                              </span>
-                            )}
-                            {ci.weakPasswordReason && (
-                              <span className="kt-tag kt-tag-same">{ci.weakPasswordReason}</span>
-                            )}
-                            {ci.closure?.difficulty === "easy" && (
-                              <span className="kt-tag kt-tag-2fa">Easy to close</span>
-                            )}
-                          </div>
-                          <div className="kt-item-meta">
-                            <span>{ci.item.username || "No username"}</span>
-                            <span>·</span>
-                            <span>{ci.item.canonicalDomain || ci.item.url || "No URL"}</span>
-                            {ci.item.updatedAt && (
-                              <>
-                                <span>·</span>
-                                <span className="kt-nums">Updated {ci.item.updatedAt}</span>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="kt-pills" role="group" aria-label={`Action for ${ci.item.title}`}>
-                        <button
-                          type="button"
-                          className="kt-pill"
-                          data-kind="keep"
-                          data-selected={action === "keep"}
-                          onClick={() => applyDecision(ci.item.id, { action: "keep" })}
-                        >
-                          <CheckIcon size={13} /> Keep
-                        </button>
-                        <button
-                          type="button"
-                          className="kt-pill"
-                          data-kind="move"
-                          data-selected={action === "move"}
-                          onClick={() =>
-                            applyDecision(ci.item.id, {
-                              action: "move",
-                              targetVault: dec?.targetVault || defaultMoveVault,
-                            })
-                          }
-                        >
-                          <FolderMoveIcon size={13} /> Move
-                        </button>
-                        <button
-                          type="button"
-                          className="kt-pill"
-                          data-kind="close_first"
-                          data-selected={action === "close_first"}
-                          onClick={() =>
-                            applyDecision(ci.item.id, {
-                              action: "close_first",
-                              closedConfirmed: dec?.closedConfirmed ?? false,
-                            })
-                          }
-                        >
-                          <DoorOutIcon size={13} /> Close first
-                        </button>
-                        <button
-                          type="button"
-                          className="kt-pill"
-                          data-kind="bin"
-                          data-selected={action === "bin"}
-                          onClick={() => applyDecision(ci.item.id, { action: "bin" })}
-                        >
-                          <SparkleBroomIcon size={13} /> Bin
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Move target inline bar */}
-                    {action === "move" && (
-                      <div className="kt-inline-panel">
-                        <label style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                          <span>Move to vault or folder:</span>
-                          <input
-                            type="text"
-                            className="kt-vault-input"
-                            placeholder="Type a name"
-                            value={dec?.targetVault ?? defaultMoveVault}
-                            onChange={(e) => {
-                              setDefaultMoveVault(e.target.value);
-                              applyDecision(
-                                ci.item.id,
-                                {
-                                  action: "move",
-                                  targetVault: e.target.value,
-                                },
-                                false,
-                              );
-                            }}
-                          />
-                        </label>
-                      </div>
-                    )}
-
-                    {/* Close Account First offline JustDeleteMe panel */}
-                    {action === "close_first" && (
-                      <div className="kt-inline-panel">
-                        <div style={{ flex: "1 1 280px" }}>
-                          {ci.closure && safeClosureUrl ? (
-                            <>
-                              <strong>{ci.closure.name}</strong> ({ci.closure.difficulty} to close):{" "}
-                              <a
-                                href={safeClosureUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="kt-closure-link"
-                              >
-                                Open official closure page <ExternalIcon size={13} />
-                              </a>
-                              {ci.closure.notes && (
-                                <div style={{ color: "var(--kt-mute)", marginTop: 3 }}>{ci.closure.notes}</div>
-                              )}
-                            </>
-                          ) : (
-                            <span>
-                              Not in the bundled directory yet. Sign in directly on{" "}
-                              <strong>{ci.item.canonicalDomain || "the company's website"}</strong> and look under Account
-                              or Privacy settings (avoid sponsored search ads).
-                            </span>
-                          )}
-                        </div>
-                        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600, cursor: "pointer" }}>
-                          <input
-                            type="checkbox"
-                            checked={Boolean(dec?.closedConfirmed)}
-                            onChange={(e) =>
-                              applyDecision(ci.item.id, {
-                                action: "close_first",
-                                closedConfirmed: e.target.checked,
-                              })
-                            }
-                          />
-                          Account closed on their site
-                        </label>
-                      </div>
-                    )}
-                  </div>
-                );
-              })
+            {showGroups && copyPlan.heldBack > 0 && (
+              <p className="kt-quiet">
+                {copyPlan.heldBack} {plural(copyPlan.heldBack, "copy has", "copies have")} the same password but{" "}
+                {plural(copyPlan.heldBack, "holds", "hold")} something the others don't, such as a note, a passkey or a different
+                address. Check {plural(copyPlan.heldBack, "it", "those")} yourself.
+              </p>
+            )}
+            {!risksOnly && activeTab === "junk_urls" && junkPlan.heldBack > 0 && (
+              <p className="kt-quiet">
+                {junkPlan.heldBack} of these could be your only login for that website, so have a look before you bin{" "}
+                {plural(junkPlan.heldBack, "it", "them")}.
+              </p>
+            )}
+            {!risksOnly && activeTab === "old_employer" && (
+              <form onSubmit={addCustomEmployer} className="kt-field">
+                <label htmlFor="kt-employer">Missing one? Type the end of your old work email</label>
+                <input
+                  id="kt-employer"
+                  type="text"
+                  value={extraEmployerInput}
+                  onChange={(e) => setExtraEmployerInput(e.target.value)}
+                  placeholder="oldjob.co.uk"
+                  className="kt-input"
+                />
+                <button type="submit" className="kt-btn">
+                  Add
+                </button>
+              </form>
             )}
           </div>
 
-          {/* Sticky Review Collector Footer */}
-          <div className="kt-footer-bar">
-            <div className="kt-counts kt-nums">
-              <span className="kt-count-dot">
-                <span className="kt-dot" style={{ background: "var(--kt-forest)" }} />
-                Keep {counts.keep}
-              </span>
-              <span className="kt-count-dot">
-                <span className="kt-dot" style={{ background: "var(--kt-sky)" }} />
-                Move {counts.move}
-              </span>
-              <span className="kt-count-dot">
-                <span className="kt-dot" style={{ background: "var(--kt-ochre)" }} />
-                Close first {counts.close_first}
-              </span>
-              <span className="kt-count-dot">
-                <span className="kt-dot" style={{ background: "var(--kt-rose)" }} />
-                Bin {counts.bin}
-              </span>
-            </div>
+          <div className="kt-list" ref={listRef}>
+            {visibleItems.length === 0 ? (
+              <p className="kt-empty">
+                {search.trim() ? `Nothing in this pile matches "${search.trim()}".` : "Nothing in this pile."}
+              </p>
+            ) : showGroups ? (
+              groupsShown.map((group) => {
+                const bins = planCopyBins([group], decisions).bins;
+                return (
+                  <section key={group.groupId} className="kt-group">
+                    <div className="kt-group-head">
+                      <div>
+                        <h3>{group.canonicalDomain}</h3>
+                        <p>
+                          {group.items.length} logins for {group.username || "no username"}.{" "}
+                          {group.allPasswordsIdentical
+                            ? "The passwords all match."
+                            : "The passwords don't all match, so check which one works before you bin any."}
+                        </p>
+                      </div>
+                      {bins.length > 0 && (
+                        <button type="button" className="kt-btn" onClick={() => binThese(bins)}>
+                          Keep the best one
+                        </button>
+                      )}
+                    </div>
+                    {group.items.map((ci) => row(ci, true))}
+                  </section>
+                );
+              })
+            ) : (
+              visibleItems.slice(0, limit).map((ci) => row(ci, false))
+            )}
+            {notShown > 0 && (
+              <button type="button" className="kt-btn kt-show-more" onClick={() => setLimit((l) => l + EACH_MORE)}>
+                Show {Math.min(notShown, EACH_MORE)} more
+              </button>
+            )}
+          </div>
 
-            <button
-              type="button"
-              className="kt-btn-lime"
-              onClick={() => setShowReview((v) => !v)}
-            >
-              {showReview ? (
-                <>
-                  <CloseXIcon size={15} /> Hide review tray
-                </>
-              ) : (
-                <>
-                  <DownloadIcon size={15} /> Review &amp; export plan
-                </>
-              )}
+          <div className="kt-footer-bar">
+            <p aria-live="polite">
+              {[
+                `Keeping ${counts.keep}`,
+                counts.move > 0 && `moving ${counts.move}`,
+                counts.close_first > 0 && `closing ${counts.close_first}`,
+                counts.bin > 0 && `binning ${counts.bin}`,
+              ]
+                .filter(Boolean)
+                .join(", ")}
+            </p>
+            <button type="button" className="kt-btn kt-btn-dark" aria-expanded={showReview} onClick={() => setShowReview((v) => !v)}>
+              {showReview ? "Back to sorting" : "Save my clean file"}
             </button>
           </div>
 
-          <div className="kt-kbd-hint">
-            <span>
-              Shortcuts: <span className="kt-kbd">↑</span> <span className="kt-kbd">↓</span> move ·{" "}
-              <span className="kt-kbd">K</span> Keep · <span className="kt-kbd">M</span> Move ·{" "}
-              <span className="kt-kbd">C</span> Close first · <span className="kt-kbd">B</span> Bin ·{" "}
-              <span className="kt-kbd">Z</span> Undo
-            </span>
-            <span className="kt-nums">
-              {classification.totpCount} logins have 2FA codes protected
-            </span>
-          </div>
-
-          {/* Review & Export Collector Tray */}
           {showReview && (
-            <div className="kt-drawer">
-              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: 10 }}>
-                <div>
-                  <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>
-                    Review your tidy plan ({mode === "sample" ? "Sample mess" : "Your local vault"})
-                  </h3>
-                  <p style={{ margin: "4px 0 0", fontSize: 13.5, color: "var(--kt-mute)" }}>
-                    Nothing is altered inside your source files. Pick the clean format that matches your password manager.
-                  </p>
-                </div>
-              </div>
-
-              {counts.closePending > 0 && (
-                <div className="kt-warn-box">
-                  Heads up: {counts.closePending} account{counts.closePending === 1 ? "" : "s"} marked Close first{" "}
-                  {counts.closePending === 1 ? "is" : "are"} not ticked off yet. Download your Close-First Checklist
-                  first so you do not lose the login before closing the account on the company&apos;s servers.
-                </div>
-              )}
-
-              {exportNotice && <div className="kt-warn-box">{exportNotice}</div>}
-
-              <div className="kt-passkey-box">
-                <strong>Passkeys reminder before moving managers:</strong> Only a Bitwarden .json carries passkeys, and only back into an app that can import them. If you are switching apps, check each passkey works in the new one before you delete anything from the old one.
-              </div>
-
-              <div className="kt-warn-box">
-                The Bitwarden, Apple and Chrome files hold your real passwords, and anyone who opens them can read them. Don't
-                open them in a spreadsheet. Once you've imported one, delete it and empty your Bin.
-              </div>
-
-              <p style={{ margin: "12px 0", fontSize: 13.5, color: "var(--kt-mute)" }}>
-                Keytidy is free and you use it at your own risk. Keep a backup, and check your clean file works before you
-                delete anything. The full terms are in the licence on GitHub.
-              </p>
-
-              <div className="kt-drawer-grid">
-                <div className="kt-export-card">
-                  <div>
-                    <h4>Close-First Checklist (.html)</h4>
-                    <p>
-                      Offline page with direct official closure links and checkboxes for your {counts.close_first} marked{" "}
-                      account{counts.close_first === 1 ? "" : "s"}.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="kt-btn-primary"
-                    onClick={() => {
-                      setExportNotice("");
-                      const out = exportCloseFirstChecklistHtml(classification.items, decisions);
-                      triggerDownload("keytidy-close-first-checklist.html", out.html, "text/html;charset=utf-8");
-                    }}
-                  >
-                    <DownloadIcon size={14} /> Download checklist
-                  </button>
-                </div>
-
-                <div className="kt-export-card">
-                  <div>
-                    <h4>1Password script (.sh)</h4>
-                    <p>
-                      Shows the plan first and changes nothing until you say so. Binned items go to 1Password's Archive. No
-                      passwords in the file. If you've marked any to Move, make a vault with that name in 1Password first. If
-                      the copy you're keeping is only in another app, the 1Password one stays where it is.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="kt-btn-primary"
-                    onClick={() => {
-                      const out = exportOnePasswordCliScript(activeItems, decisions);
-                      setExportNotice(out.leftOut.length > 0 ? `About the script. ${out.leftOut.join(" ")}` : "");
-                      triggerDownload("keytidy-1password-cleanup.sh", out.script, "text/x-shellscript;charset=utf-8");
-                    }}
-                  >
-                    <DownloadIcon size={14} /> Download .sh script
-                  </button>
-                </div>
-
-                <div className="kt-export-card">
-                  <div>
-                    <h4>Bitwarden (.json)</h4>
-                    <p>
-                      {counts.total - counts.bin} logins with their 2FA codes and notes. Items from a Bitwarden .json keep
-                      everything. Logins from other apps keep one web address and their folder, but no extra fields.
-                    </p>
-                    <LeftOut things={whatIsLeftOut(activeItems, decisions, 0, "bitwarden")} />
-                  </div>
-                  <button
-                    type="button"
-                    className="kt-btn-primary"
-                    onClick={() => {
-                      setExportNotice("");
-                      const out = exportBitwardenJson(
-                        activeItems,
-                        decisions,
-                        mode === "local" ? bitwardenFolders : [],
-                        otherItems,
-                        mode === "local" ? bitwardenCollections : [],
-                      );
-                      triggerDownload("keytidy-bitwarden-clean.json", out.json, "application/json;charset=utf-8");
-                    }}
-                  >
-                    <DownloadIcon size={14} /> Download .json
-                  </button>
-                </div>
-
-                <div className="kt-export-card">
-                  <div>
-                    <h4>Apple Passwords / Chrome (.csv)</h4>
-                    <p>
-                      Leaves out {counts.bin} binned. Holds one web address, username, password and notes for each login, and
-                      no folders, cards, extra fields or passkeys. Only the Apple file keeps 2FA codes.
-                    </p>
-                    <LeftOut things={whatIsLeftOut(activeItems, decisions, otherItems.length, "chrome")} />
-                  </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                    <button
-                      type="button"
-                      className="kt-btn-ghost"
-                      onClick={() => {
-                        setExportNotice("");
-                        const out = exportCleanCsv(activeItems, decisions, "apple");
-                        triggerDownload("keytidy-apple-passwords-clean.csv", out.csv, "text/csv;charset=utf-8");
-                      }}
-                    >
-                      Apple CSV
-                    </button>
-                    <button
-                      type="button"
-                      className="kt-btn-ghost"
-                      onClick={() => {
-                        const out = exportCleanCsv(activeItems, decisions, "chrome");
-                        if (out.skippedTotpWarning) {
-                          setExportNotice(
-                            "Heads up: Chrome CSV format cannot store 2FA/TOTP codes. Your downloaded Chrome CSV left them out. Use the Apple CSV or Bitwarden JSON to keep them.",
-                          );
-                        } else {
-                          setExportNotice("");
-                        }
-                        triggerDownload("keytidy-chrome-clean.csv", out.csv, "text/csv;charset=utf-8");
-                      }}
-                    >
-                      Chrome CSV
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <SaveFiles
+              isSample={mode === "sample"}
+              items={activeItems}
+              classified={classification.items}
+              decisions={decisions}
+              counts={counts}
+              folders={mode === "local" ? bitwardenFolders : []}
+              otherItems={otherItems}
+              collections={mode === "local" ? bitwardenCollections : []}
+            />
           )}
+
+          <details className="kt-fold kt-shortcuts">
+            <summary>Keyboard shortcuts</summary>
+            <p>
+              Up and down arrows move between logins. K keeps, M moves, C is for accounts to close and B bins. Z undoes the last
+              one, 1 to 4 switch pile and / jumps to the search box.
+            </p>
+          </details>
         </>
       )}
     </div>

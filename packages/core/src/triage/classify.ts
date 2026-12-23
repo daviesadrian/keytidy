@@ -36,10 +36,10 @@ const COMMON_WEAK_PASSWORDS = new Set([
 function detectWeakPasswordReason(password: string | undefined): string | undefined {
   if (!password) return undefined;
   const lower = password.trim().toLowerCase();
-  if (COMMON_WEAK_PASSWORDS.has(lower)) return "Common password";
-  if (password.length < 8) return "Too short (<8 chars)";
-  if (/^\d+$/.test(password) && password.length < 12) return "Numbers only";
-  if (/^(.)\1+$/.test(password)) return "Repeated characters";
+  if (COMMON_WEAK_PASSWORDS.has(lower)) return "One of the most common passwords";
+  if (password.length < 8) return "Short password, under 8 characters";
+  if (/^\d+$/.test(password) && password.length < 12) return "Password is only numbers";
+  if (/^(.)\1+$/.test(password)) return "Password is one character repeated";
   return undefined;
 }
 

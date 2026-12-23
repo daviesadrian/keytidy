@@ -43,13 +43,13 @@ export const PERSONAL_EMAIL_DOMAINS = new Set([
 
 // Each one has to be a whole part of the path, so /join is a sign up page and /joinery-courses isn't.
 const JUNK_PATH_PATTERNS: { re: RegExp; reason: string }[] = [
-  { re: /\/(sign-?up|register|registration|create-?account|join|onboard(ing)?)(?=[/.]|$)/i, reason: "Sign up page" },
+  { re: /\/(sign-?up|register|registration|create-?account|join|onboard(ing)?)(?=[/.]|$)/i, reason: "Saved on a sign up page" },
   {
     re: /\/((password-?)?reset(-?password)?|forgot(ten)?(-?password)?|recover(y|-?password)?|(lost|set|new)-?password)(?=[/.]|$)/i,
-    reason: "Password reset page",
+    reason: "Saved on a password reset page",
   },
-  { re: /\/(verify(-?email)?|confirm-?email|activate|magic-?link|callback)(?=[/.]|$)/i, reason: "One time link" },
-  { re: /\/(log-?out|sign-?out|logged-?out|session-?expired)(?=[/.]|$)/i, reason: "Sign out page" },
+  { re: /\/(verify(-?email)?|confirm-?email|activate|magic-?link|callback)(?=[/.]|$)/i, reason: "A link that only works once" },
+  { re: /\/(log-?out|sign-?out|logged-?out|session-?expired)(?=[/.]|$)/i, reason: "Saved on a sign out page" },
 ];
 
 /** How password managers write down a phone app instead of a website. */
@@ -146,7 +146,7 @@ export function detectJunkReasons(url: string, username: string, title: string):
   const host = extractHost(trimmedUrl);
 
   if (!trimmedUrl && !username.trim()) {
-    reasons.push("Missing website and username");
+    reasons.push("No website or username");
     return reasons;
   }
 
@@ -163,10 +163,10 @@ export function detectJunkReasons(url: string, username: string, title: string):
     /^10\./.test(host) ||
     /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
   ) {
-    reasons.push("Local or private network address");
+    reasons.push("On your own computer or home network");
   } else if (/(^|\.)(staging|dev|test|qa|sandbox|preview|ngrok|trycloudflare)\./i.test(host) && !/^(staging|dev|test|qa|sandbox|preview)\./.test(siteOf(host))) {
     // dev.to and test.com are real websites, so only the part in front of the website counts
-    reasons.push("Staging or test site");
+    reasons.push("Test website");
   }
 
   if (trimmedUrl) {
@@ -180,15 +180,15 @@ export function detectJunkReasons(url: string, username: string, title: string):
         }
       }
       if (u.port && !["80", "443"].includes(u.port)) {
-        reasons.push(`Unusual address (port ${u.port})`);
+        reasons.push("Unusual web address");
       }
     } catch {
-      if (!host) reasons.push("Broken or unreadable URL");
+      if (!host) reasons.push("The web address doesn't work");
     }
   }
 
   if (!username.trim() && /^(untitled|login|password|saved password)$/i.test(title.trim())) {
-    reasons.push("Blank placeholder entry");
+    reasons.push("Saved with no details");
   }
 
   return reasons;

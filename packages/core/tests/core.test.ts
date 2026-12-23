@@ -351,7 +351,7 @@ describe("classification, deduplication, privacy & offline closure bundle", () =
 
     const checklist = exportCloseFirstChecklistHtml(classified.items, decisions);
     expect(checklist.count).toBe(1);
-    expect(checklist.html).toContain("Close Accounts First Checklist (1)");
+    expect(checklist.html).toContain("Accounts to close (1)");
   });
 
   test("offline closure directory resolves UK and global services without network", () => {
@@ -470,6 +470,6 @@ describe("security & data-preservation regressions", () => {
     const evernote = classified.items.find((c) => c.item.canonicalDomain === "evernote.com");
     expect(evernote?.reusedAcrossSitesCount).toBe(2);
     const localhost = classified.items.find((c) => c.item.canonicalDomain === "localhost");
-    expect(localhost?.weakPasswordReason).toBe("Common password");
+    expect(localhost?.weakPasswordReason).toBe("One of the most common passwords");
   });
 });

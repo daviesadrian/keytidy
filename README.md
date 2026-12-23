@@ -4,7 +4,7 @@
 
 [Download Keytidy](https://github.com/daviesadrian/keytidy/releases/latest/download/keytidy-offline.html) · [Getting started](docs/GETTING-STARTED.md) · [Moving to another app](docs/MOVING-MANAGERS.md) · [Help](docs/TROUBLESHOOTING.md)
 
-![Keytidy showing three copies of the same Amazon login, with Keep, Move, Close first and Bin buttons beside each one](docs/images/keytidy.png)
+![Keytidy showing three copies of the same Amazon login, with Keep, Move, Close account and Bin beside each one](docs/images/keytidy.png)
 
 Most of us have hundreds of old logins spread across Chrome, an iPhone, a password manager and a job we left years ago. Keytidy puts them all on one page, spots the copies and the junk, and lets you decide what happens to each one. Then it gives you a clean file to put back.
 
@@ -31,8 +31,8 @@ It's a single web page that you save to your computer. There's no account, no se
 | Pile | What's in it |
 | :--- | :--- |
 | **Duplicates** | The same website and username saved more than once. Keytidy tells you whether the passwords match, and what else is in each one. |
-| **Old Employer** | Logins using a work email address, or kept in a work folder. |
-| **Junk URLs** | Sign up pages, password reset links, test sites and your router. Some could be your only login for that site, so have a look first. |
+| **Old jobs** | Logins using a work email address, or kept in a work folder. |
+| **Junk** | Sign up pages, password reset links, test sites and your router. Some could be your only login for that site, so have a look first. |
 | **Everyday** | Everything else. |
 
 Keytidy can bin exact copies in one go. It only does that when the login you're keeping is for the same website, username, password and 2FA code, and has everything else the copy holds, notes and passkeys included. If a copy has anything extra, it stays, and you decide. The name, the folder and settings like favourites can be different, because each app has its own. So can the page, if it's only a sign in page. An address like `portal.example/company-a` counts as something extra.
@@ -45,7 +45,7 @@ There's also a filter for weak passwords, and for passwords you've used on more 
 | :--- | :--- |
 | **Keep** | It goes into your clean file. Everything starts here, so nothing is binned unless you say so. |
 | **Move** | It goes into your clean file with a note of the folder or vault you want it in. |
-| **Close first** | It stays in your clean file, and goes on a checklist of accounts to close. |
+| **Close account** | It stays in your clean file, and goes on a checklist of accounts to close. |
 | **Bin** | It's left out of your clean file. |
 
 Deleting a saved password doesn't close the account behind it. The company still has your details. For 102 well known services, Keytidy has a link to the page where you close the account, with a note on how easy it is. Companies move these pages around, so [tell us](https://github.com/daviesadrian/keytidy/issues/new/choose) if one stops working.
@@ -55,12 +55,12 @@ Deleting a saved password doesn't close the account behind it. The company still
 | Key | What it does |
 | :---: | :--- |
 | `↑` `↓` | Previous or next login |
-| `K` `M` `C` `B` | Keep, Move, Close first, Bin |
+| `K` `M` `C` `B` | Keep, Move, Close account, Bin |
 | `1` to `4` | Switch pile |
 | `/` | Search |
 | `Z` | Undo |
 
-If the marked login is off the screen, the first press of a choice key only brings it into view. Press again to choose.
+The first press only shows you which login is marked, and it does the same if you've scrolled away from it. Press again to choose.
 
 ## Before you start
 
@@ -134,7 +134,7 @@ Get-FileHash $HOME\Downloads\keytidy-offline.html
 
 Your passwords, 2FA codes and notes are only ever held in the open page. Close the tab and they're gone.
 
-So you can take a break and come back, your browser remembers the choices you've made. It saves a scrambled code for each login with the choice beside it, codes for the files you had open, and the name of any folder you typed. The codes are worked out from the whole export file, and they can't be turned back into a login. It never saves a password, a username or a website. **Wipe session** clears it all.
+So you can take a break and come back, your browser remembers the choices you've made. It saves a scrambled code for each login with the choice beside it, codes for the files you had open, and the name of any folder you typed. The codes are worked out from the whole export file, and they can't be turned back into a login. It never saves a password, a username or a website. **Clear everything** clears it all.
 
 Your choices only come back for the same files, so a newer export starts fresh. If you had several open when you binned something, add all of them again before you bin anything else. Until you do, that login goes back to Keep, because the copy you were keeping might be in the missing one. If you carry on without it, you'll need to choose those again.
 

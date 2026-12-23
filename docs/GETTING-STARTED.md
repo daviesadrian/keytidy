@@ -48,20 +48,20 @@ Look for **Export** in the settings and choose **CSV**. If the app isn't in Engl
 
 ## 4. Sort them
 
-Drop your files onto **My files**. You can add several together, which is the best way to find copies spread across different apps.
+Drop your files onto **My passwords**. You can add several together, which is the best way to find copies spread across different apps.
 
 Everything starts on **Keep**. Work through the piles and change the ones you want to.
 
 - **Duplicates** can be cleared in one go when they're exact copies. The rest need a look, because they often have one copy with an old password. If the passwords differ, sign in to the website and find out which one works before you bin the other.
-- **Old Employer** is worth a look with your old job in mind. Some of those accounts may not be yours to keep.
-- **Junk URLs** can hold real logins, such as one your browser saved on the sign up page. Check it isn't your only one for that website.
-- **Close first** is for accounts you've finished with. Close the account on the company's website, then bin the login.
+- **Old jobs** is worth a look with your old job in mind. Some of those accounts may not be yours to keep.
+- **Junk** can hold real logins, such as one your browser saved on the sign up page. Check it isn't your only one for that website.
+- **Close account** is for accounts you've finished with. Close the account on the company's website, then bin the login.
 
 ## 5. Save your clean file
 
-Choose **Review & export plan** at the bottom.
+Choose **Save my clean file** at the bottom.
 
-1. If you marked anything **Close first**, save the checklist.
+1. If you marked anything **Close account**, save the checklist.
 2. Check [what the clean file leaves out](../README.md#what-comes-across-and-what-doesnt).
 3. Save the file that suits your password manager.
 
@@ -69,4 +69,4 @@ Choose **Review & export plan** at the bottom.
 
 Importing adds logins. It doesn't replace what's already there. [Moving to another app](MOVING-MANAGERS.md) explains what to do for each one.
 
-Sign in to your email, your bank and a few others with the imported logins. Once you're happy, choose **Wipe session** in Keytidy, delete the export files and the clean file, and empty the Bin.
+Sign in to your email, your bank and a few others with the imported logins. Once you're happy, choose **Clear everything** in Keytidy, delete the export files and the clean file, and empty the Bin.
