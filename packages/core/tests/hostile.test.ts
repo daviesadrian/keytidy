@@ -26,7 +26,7 @@ setDefaultTimeout(120_000);
 
 const MANY = 20_000;
 const LONG = 1 << 20;
-const WIDE = 3999; // the most rows a .csv can have under its headings when it has 500 columns
+const WIDE = 2999; // the most rows a .csv can have under its headings when it has 500 columns
 const HEAD = "name,url,username,password,note\n";
 const load = (name: string, text: string) => parseVaultFile({ name, bytes: new TextEncoder().encode(text) });
 const list = <T,>(count: number, make: (i: number) => T) => Array.from({ length: count }, (_, i) => make(i));
@@ -154,7 +154,8 @@ describe("a nasty file can't freeze the page", () => {
     ["very long names in Chinese", "a.json", () => bitwarden(2000, (i) => ({ uri: `https://${chinese(800, i)}.example` })), 2000],
     ["very long names in Chinese, after extra slashes", "a.json", () => bitwarden(2000, (i) => ({ uri: `https:///\\\t/x@${chinese(800, i)}.example` })), 2000],
     ["the longest names there can be in Chinese", "a.json", () => bitwarden(MANY, (i) => ({ uri: `https://${list(4, (k) => chinese(62, i + k * 99)).join(".")}` })), MANY],
-    ["hundreds of extra details in every login", "a.json", () => bitwarden(MANY, (i) => ({ fields: [...list(300, (n) => n), `u${i}`] })), MANY],
+    ["as many extra details as it takes", "a.json", () => bitwarden(MANY, (i) => ({ fields: [...list(55, (n) => n), `u${i}`] })), MANY],
+    ["hundreds of extra details in lots of logins", "a.json", () => bitwarden(4500, (i) => ({ fields: [...list(300, (n) => n), `u${i}`] })), 4500],
     ["as many columns as it takes", "a.csv", () => `password,${list(499, (i) => `x${i}`).join(",")}\n${`pw${",y".repeat(499)}\n`.repeat(WIDE)}`, WIDE],
     ["as many note columns as it takes", "a.csv", () => `password${",note".repeat(499)}\n${`pw${",y".repeat(499)}\n`.repeat(WIDE)}`, WIDE],
     ["millions of gaps in an address", "a.csv", () => `${HEAD}a,${"a ".repeat(12 * LONG)},sam,pw,`, 1],
@@ -248,6 +249,17 @@ describe("a nasty file can't freeze the page", () => {
     const { items, warnings } = await load("a.json", named(1001));
     expect(items).toEqual([]);
     expect(warnings.join()).toContain("more in it than Keytidy can sort");
+    const full = (much: number) => bitwarden(1, () => ({ fields: Array(much).fill(1) }));
+    expect((await load("a.json", full(1_499_900))).items).toHaveLength(1);
+    const names = Object.fromEntries(list(375_100, (i) => [i.toString(36), 1]));
+    for (const text of [full(1_500_000), bitwarden(4, () => names), bitwarden(1, () => ({ fields: Array(750_000).fill([]) })), bitwarden(1, () => ({ fields: Array(750_000).fill({}) }))]) {
+      const { items, warnings } = await load("a.json", text);
+      expect(items).toEqual([]);
+      expect(warnings.join()).toContain("without freezing");
+    }
+    const other = await load("a.1pux", onePassword(1, () => "u").replace("{", `{"more":[${"1,".repeat(1_500_000)}1],`));
+    expect(other.items).toEqual([]);
+    expect(other.warnings.join()).toContain("without freezing");
     const nested = await load("a.json", bitwarden(1, () => ({ fields: "deep" })).replace('"deep"', `${"[".repeat(101)}${"]".repeat(101)}`));
     expect(nested.warnings).toEqual(warnings);
   });

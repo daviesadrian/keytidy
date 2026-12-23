@@ -2,8 +2,8 @@
 export const MOST_LOGINS = 20_000;
 export const MOST_ADDRESSES = 40_000;
 export const MOST_COLUMNS = 500;
-/** How many boxes a .csv can have, filled in or not. Safari needs over 200 bytes for each one, and a real export has under a million. */
-export const MOST_CELLS = 2_000_000;
+/** How many boxes a file can have, filled in or not. Safari can need 500 bytes for each one, and 20,000 real logins have under 1.4 million. */
+export const MOST_BOXES = 1_500_000;
 /** How much text one export can hold. That's about 20,000 ordinary logins. */
 export const MOST_TEXT_MB = 25;
 export const MOST_TEXT = MOST_TEXT_MB * 1024 * 1024;
@@ -25,6 +25,7 @@ export function checkCount(count: number, most = MOST_LOGINS): void {
 /** JSON.parse, but a file that would freeze or crash the page is turned away. */
 export function readJson(text: string): unknown {
   let depth = 0;
+  let boxes = 0;
   let inText = false;
   let from = 0;
   let last = 0; // how long the last piece of text was
@@ -40,8 +41,11 @@ export function readJson(text: string): unknown {
       inText = true;
       from = i + 1;
     } else if (ch === ":") checkCount(last, LONGEST_NAME);
-    else if (ch === "{" || ch === "[") checkCount(++depth, DEEPEST);
-    else if (ch === "}" || ch === "]") depth--;
+    else if (ch === ",") checkCount(++boxes, MOST_BOXES);
+    else if (ch === "{" || ch === "[") {
+      checkCount(++boxes, MOST_BOXES);
+      checkCount(++depth, DEEPEST);
+    } else if (ch === "}" || ch === "]") depth--;
   }
   return JSON.parse(text);
 }

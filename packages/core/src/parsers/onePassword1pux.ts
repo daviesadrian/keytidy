@@ -1,7 +1,7 @@
 import type { ParseResult, VaultItem } from "../types";
 import { extractEmailDomain, getCanonicalDomain } from "../utils/domain";
 import { distinct, stableItemId } from "../utils/hash";
-import { checkCount, MOST_TEXT, MOST_TEXT_MB, readJson } from "../utils/limits";
+import { checkCount, MOST_TEXT, MOST_TEXT_MB, readJson, TooMuchInFile } from "../utils/limits";
 
 const TOO_BIG = `The logins inside come to more than ${MOST_TEXT_MB} MB.`;
 
@@ -254,7 +254,8 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
   let parsedRaw: unknown;
   try {
     parsedRaw = readJson(jsonText);
-  } catch {
+  } catch (problem) {
+    if (problem instanceof TooMuchInFile) throw problem;
     return {
       source: "1password_1pux",
       sourceLabel: "1Password",

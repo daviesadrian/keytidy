@@ -1,7 +1,7 @@
 import type { ImportSource, ParseResult, VaultItem } from "../types";
 import { clip, extractEmailDomain, getCanonicalDomain } from "../utils/domain";
 import { distinct, keyOf, stableItemId } from "../utils/hash";
-import { checkCount, MOST_CELLS, MOST_COLUMNS, MOST_LOGINS, once } from "../utils/limits";
+import { checkCount, MOST_BOXES, MOST_COLUMNS, MOST_LOGINS, once } from "../utils/limits";
 
 /**
  * Pure RFC-4180 CSV parser handling UTF-8 BOM, CRLF/LF line endings,
@@ -46,7 +46,7 @@ function readRows(rawText: string, separator: string, mostRows = Infinity): { ro
       cells += row.length;
     }
     checkCount(rows.length, MOST_LOGINS + 1);
-    checkCount(cells, MOST_CELLS);
+    checkCount(cells, MOST_BOXES);
     row = [];
     filled = false;
   };
