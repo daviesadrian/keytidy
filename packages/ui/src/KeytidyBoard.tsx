@@ -810,7 +810,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
                 visibleItems.slice(0, limit).map((ci) => row(ci, false))
               )}
               {notShown > 0 && (
-                <button type="button" className="kt-btn kt-show-more" onClick={() => setLimit((l) => l + EACH_MORE)}>
+                <button type="button" className="kt-btn kt-show-more" onClick={() => setLimit(Math.max(limit, shown) + EACH_MORE)}>
                   Show {Math.min(notShown, EACH_MORE)} more
                 </button>
               )}

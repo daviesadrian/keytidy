@@ -1,23 +1,13 @@
 import type { ClassificationResult, ClassifiedItem, DecisionRecord, DuplicateGroup, VaultItem } from "../types";
-import { getCanonicalDomain, normalizeUsername, sameLoginHost, withoutEnding } from "../utils/domain";
-import { addTo } from "../utils/limits";
+import { getCanonicalDomain, normalizeUsername, readUrl, sameLoginHost, withoutEnding } from "../utils/domain";
+import { addTo, contains, Effort, numbered, once } from "../utils/limits";
 
 type Decisions = Record<string, DecisionRecord>;
 
 /** The most logins one copy is ever checked against. Past that Keytidy can't be sure, so the copy stays. */
 const MOST_COMPARED = 50;
-/** Looking for one note inside another gets slow when they're huge, so past this length they have to be the same. */
-const LONG_NOTE = 10_000;
-
-/** Works something out once for each login, because it's needed again every time two are compared. */
-function once<T>(work: (item: VaultItem) => T): (item: VaultItem) => T {
-  const done = new WeakMap<VaultItem, { answer: T }>();
-  return (item) => {
-    const known = done.get(item) ?? { answer: work(item) };
-    done.set(item, known);
-    return known.answer;
-  };
-}
+/** Looking something up in a list takes about as long as reading this many letters. */
+const ONE_LOOK = 20;
 
 /** Parts of a Bitwarden item that describe the record, and would never be missed. */
 const BOOKKEEPING = new Set([
@@ -48,7 +38,7 @@ function addFacts(into: Set<string>, holder: Record<string, unknown>, skip: Set<
 }
 
 /** Everything a login holds beyond its name, address, username, password, notes and 2FA code. */
-const factsIn = once((item): Set<string> => {
+const factsIn = once((item: VaultItem): Set<string> => {
   const facts = new Set<string>();
   const raw = item._rawBitwardenItem;
   if (!raw) return facts;
@@ -68,14 +58,8 @@ const RETURN_KEY = /^(next|continue|return|return_?(to|url)|redirect|redirect_?(
  * The part of an address after the website, or nothing when it's only a sign in page. On some websites
  * /company-a and /company-b are two different accounts, so that part has to match before a copy can go.
  */
-function pageOf(rawUrl: string): string {
-  const url = rawUrl.trim();
-  let parsed: URL;
-  try {
-    parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`);
-  } catch {
-    return url;
-  }
+function pageOf(rawUrl: string, parsed: URL | null): string {
+  if (!parsed) return rawUrl.trim();
   if (!/^https?:$/.test(parsed.protocol)) return "";
   const hash = parsed.hash.replace(/^#!?/, "");
   const plain =
@@ -92,92 +76,117 @@ function addressesIn(item: VaultItem): string[] {
 }
 
 /** Everywhere a login is used. */
-const placesIn = once((item) => addressesIn(item).map((u) => ({ host: sameLoginHost(u), page: pageOf(u) })));
+const placesIn = once((item: VaultItem) =>
+  addressesIn(item).map((url) => {
+    const parsed = readUrl(url);
+    return { host: sameLoginHost(url, parsed), page: pageOf(url, parsed) };
+  }),
+);
 
-const hostsIn = once((item) => new Set(placesIn(item).map((p) => p.host)));
+const hostsIn = once((item: VaultItem) => new Set(placesIn(item).map((p) => p.host)));
 
 /** The same places as labels, with one for the whole website as well as one for the page. */
 const placeLabel = (host: string, page: string) => JSON.stringify([host, page]);
-const placeLabels = once((item) => new Set(placesIn(item).flatMap((p) => [placeLabel(p.host, ""), placeLabel(p.host, p.page)])));
+const placeLabels = once((item: VaultItem) => new Set(placesIn(item).flatMap((p) => [placeLabel(p.host, ""), placeLabel(p.host, p.page)])));
+const pageLabels = once((item: VaultItem) => [...new Set(placesIn(item).map((p) => placeLabel(p.host, p.page)))]);
 
-const notesIn = (item: VaultItem) => (item._fullNotes ?? item.notesPreview).trim();
+const userOf = once((item: VaultItem) => normalizeUsername(item.username));
+const notesIn = once((item: VaultItem) => (item._fullNotes ?? item.notesPreview).trim());
 
 /** Whole lines only, because "PIN 1234" isn't in a note that says "PIN 123456". */
-const wholeLines = once((item) => `\n${notesIn(item).split("\n").map((line) => line.trim()).join("\n")}\n`);
-function noteHolds(kept: VaultItem, copy: VaultItem): boolean {
-  if (notesIn(copy) === "" || wholeLines(copy) === wholeLines(kept)) return true;
-  return wholeLines(kept).length <= LONG_NOTE && wholeLines(kept).includes(wholeLines(copy));
+const wholeLines = once((item: VaultItem) => `\n${notesIn(item).split("\n").map((line) => line.trim()).join("\n")}\n`);
+function noteHolds(kept: VaultItem, copy: VaultItem, effort: Effort): boolean {
+  if (notesIn(copy) === "") return true;
+  const [whole, part] = [wholeLines(kept), wholeLines(copy)];
+  if (part.length >= whole.length) return part === whole;
+  return effort.spend(whole.length + part.length) && contains(whole, part);
 }
 
 /**
  * True only when binning `copy` loses nothing, because `kept` has the same address, username, password,
  * 2FA code and notes, and anything else that's in it. If it can't be sure, it says no.
  */
-export function copyAddsNothing(copy: VaultItem, kept: VaultItem): boolean {
-  const user = normalizeUsername(copy.username);
-  if (!user || user !== normalizeUsername(kept.username)) return false;
+export function copyAddsNothing(copy: VaultItem, kept: VaultItem, effort = new Effort()): boolean {
+  if (!userOf(copy) || userOf(copy) !== userOf(kept)) return false;
   if (!copy._secretPassword || copy._secretPassword !== kept._secretPassword) return false;
   if (copy.hasTotp && (!kept.hasTotp || copy._secretTotp !== kept._secretTotp)) return false;
   if (copy._extras?.length) return false;
-  if (!noteHolds(kept, copy)) return false;
+  if (!noteHolds(kept, copy, effort)) return false;
 
-  const keptPlaces = placeLabels(kept);
-  const copyPlaces = placesIn(copy);
-  if (copyPlaces.length === 0 || !copyPlaces.every((p) => keptPlaces.has(placeLabel(p.host, p.page)))) return false;
-
-  const keptFacts = factsIn(kept);
-  return [...factsIn(copy)].every((f) => keptFacts.has(f));
+  const [pages, facts] = [pageLabels(copy), factsIn(copy)];
+  if (pages.length === 0 || !effort.spend((pages.length + facts.size) * ONE_LOOK)) return false;
+  const [keptPlaces, keptFacts] = [placeLabels(kept), factsIn(kept)];
+  return pages.every((page) => keptPlaces.has(page)) && [...facts].every((fact) => keptFacts.has(fact));
 }
 
 /** Logins being kept, filed by username, password and place, so a copy is only compared with ones that could match it. */
 class Keepers {
   private readonly filed = new Map<string, VaultItem[]>();
+  private readonly number = numbered();
 
-  constructor(items: VaultItem[] = []) {
+  constructor(
+    private readonly effort: Effort,
+    items: VaultItem[] = [],
+  ) {
     items.forEach((item) => this.add(item));
   }
 
-  private at(item: VaultItem, host: string): string {
-    return JSON.stringify([normalizeUsername(item.username), item._secretPassword ?? "", host]);
+  /** Where logins like this one are filed, for each of these places. */
+  private at(item: VaultItem, hosts: Iterable<string>): string[] {
+    const who = this.number(JSON.stringify([userOf(item), item._secretPassword ?? ""]));
+    return Array.from(hosts, (host) => `${who} ${host}`);
   }
 
   add(item: VaultItem): void {
-    for (const host of hostsIn(item)) addTo(this.filed, this.at(item, host), item);
+    for (const label of this.at(item, hostsIn(item))) addTo(this.filed, label, item);
   }
 
   /** The ones that have everything this copy has. */
   covering(copy: VaultItem): VaultItem[] {
-    const [first] = placesIn(copy);
-    const alike = first ? (this.filed.get(this.at(copy, first.host)) ?? []) : [];
-    return alike.slice(0, MOST_COMPARED).filter((kept) => copyAddsNothing(copy, kept));
+    const [label = ""] = this.at(copy, [...hostsIn(copy)].slice(0, 1));
+    return (this.filed.get(label) ?? []).slice(0, MOST_COMPARED).filter((kept) => copyAddsNothing(copy, kept, this.effort));
   }
 
   /** The ones with the same username and password, in at least one of the same places. */
   signingInAs(item: VaultItem): VaultItem[] {
     if (!item._secretPassword) return [];
-    const hosts = [...hostsIn(item)].slice(0, MOST_COMPARED);
-    const found = hosts.flatMap((host) => (this.filed.get(this.at(item, host)) ?? []).slice(0, MOST_COMPARED));
+    const labels = this.at(item, [...hostsIn(item)].slice(0, MOST_COMPARED));
+    const found = labels.flatMap((label) => (this.filed.get(label) ?? []).slice(0, MOST_COMPARED));
     return [...new Set(found)].slice(0, MOST_COMPARED);
   }
 }
 
-const noteLines = once((item) => new Set(notesIn(item).split("\n").map((line) => line.trim()).filter(Boolean)));
+const noteLines = once((item: VaultItem) => new Set(notesIn(item).split("\n").map((line) => line.trim()).filter(Boolean)));
 
-/** The part of a 2FA code that matters. Some apps save it on its own, and others put it in a longer address. */
-const codeIn = once((item) => {
-  const saved = item._secretTotp ?? "";
-  const secret = /[?&]secret=([^&#]*)/i.exec(saved)?.[1] ?? saved;
-  return secret.replace(/%3d|%20|[\s=-]/gi, "").toUpperCase();
+/** Parts of a 2FA address that are only for show, and what the other parts are when it doesn't say. */
+const FOR_SHOW = new Set(["issuer", "image", "icon", "color"]);
+const IN_CODE = new Set(["secret", "digits", "period", "algorithm"]);
+const USUAL_CODE = { digits: "6", period: "30", algorithm: "SHA1" };
+
+/**
+ * The parts of a 2FA code that change the numbers it makes. Some apps save the secret on its own, and others put it in
+ * a longer address. If there's anything in it Keytidy doesn't know, it only matches when it's written the same way.
+ */
+const codeIn = once((item: VaultItem) => {
+  const saved = (item._secretTotp ?? "").trim();
+  const parts = /^otpauth:\/\/totp\/[^?#]*\?([^#]*)$/i.exec(saved);
+  if (!parts && saved.includes(":")) return saved;
+  const told = [...new URLSearchParams(parts ? parts[1] : { secret: saved })].map(([name, value]) => [name.toLowerCase(), value] as const);
+  const code: Record<string, string> = { ...USUAL_CODE, ...Object.fromEntries(told) };
+  const names = told.map(([name]) => name).filter((name) => !FOR_SHOW.has(name));
+  if (!code.secret || new Set(names).size < names.length || names.some((name) => !IN_CODE.has(name))) return saved;
+  return JSON.stringify([code.secret, code.digits, code.period, code.algorithm].map((part) => part!.replace(/[\s=-]/g, "").toUpperCase()));
 });
 
 /** Whether `other` also has the 2FA code and notes that `binned` and `kept` share, so archiving `binned` loses neither. */
-function holdsWhatTheyShare(other: VaultItem, binned: VaultItem, kept: VaultItem): boolean {
+function holdsWhatTheyShare(other: VaultItem, binned: VaultItem, kept: VaultItem, effort: Effort): boolean {
+  if (!effort.spend(noteLines(binned).size * ONE_LOOK)) return false;
   if (binned.hasTotp && codeIn(binned) === codeIn(kept) && codeIn(other) !== codeIn(kept)) return false;
   if ([...noteLines(binned)].some((line) => noteLines(kept).has(line) && !noteLines(other).has(line))) return false;
   return !(binned._extras?.length && kept._extras?.length); // what's in these isn't read, so there's no telling
 }
 
-const sitesIn = once((item) => new Set([...addressesIn(item), ...(item._moreUrls ?? [])].map(getCanonicalDomain).filter(Boolean)));
+const sitesIn = once((item: VaultItem) => new Set([...addressesIn(item), ...(item._moreUrls ?? [])].map(getCanonicalDomain).filter(Boolean)));
 
 /**
  * Finds logins that could be for the same account. That's the same website, with the same username or password or no
@@ -185,10 +194,11 @@ const sitesIn = once((item) => new Set([...addressesIn(item), ...(item._moreUrls
  */
 class Accounts {
   private readonly filed = new Map<string, VaultItem[]>();
+  private readonly number = numbered();
 
   constructor(items: VaultItem[]) {
     for (const item of items) {
-      const [user, password] = [normalizeUsername(item.username), item._secretPassword ?? ""];
+      const [user, password] = this.whose(item);
       for (const site of sitesIn(item)) {
         this.file(item, "website", site);
         this.file(item, "username", site, user);
@@ -199,17 +209,23 @@ class Accounts {
     }
   }
 
-  private file(item: VaultItem, ...label: string[]): void {
+  private whose(item: VaultItem): [user: number, password: number] {
+    return [this.number(userOf(item)), this.number(item._secretPassword ?? "")];
+  }
+
+  private file(item: VaultItem, ...label: (string | number)[]): void {
     addTo(this.filed, JSON.stringify(label), item);
   }
 
   /** Gives up when there are too many to check. */
   like(item: VaultItem): VaultItem[] | null {
-    const [user, password] = [normalizeUsername(item.username), item._secretPassword ?? ""];
-    const labels = [...sitesIn(item)].flatMap((site) =>
-      user === "" ? [["website", site]] : [["username", site, user], ["username", site, ""], ...(password ? [["password", site, password]] : [])],
+    const [user, password] = this.whose(item);
+    const labels: (string | number)[][] = [...sitesIn(item)].flatMap((site) =>
+      userOf(item) === ""
+        ? [["website", site]]
+        : [["username", site, user], ["username", site, this.number("")], ...(item._secretPassword ? [["password", site, password]] : [])],
     );
-    if (password) labels.push([labels.length === 0 ? "any website" : "no website", user, password]);
+    if (item._secretPassword) labels.push([labels.length === 0 ? "any website" : "no website", user, password]);
     const found = new Set<VaultItem>();
     for (const label of labels) {
       for (const match of this.filed.get(JSON.stringify(label)) ?? []) if (found.add(match).size > MOST_COMPARED) return null;
@@ -226,7 +242,9 @@ export type ArchiveAnswer = { needs: VaultItem[][] } | "kept elsewhere" | "too m
  * that would leave the person's only good copy somewhere else, which means another app or an older export.
  */
 export function archiveChecker(keptIn1Password: VaultItem[], keptElsewhere: VaultItem[]): (binned: VaultItem) => ArchiveAnswer {
-  const inside = new Keepers(keptIn1Password);
+  const effort = new Effort();
+  const inside = new Keepers(effort, keptIn1Password);
+  const alsoInside = once((kept: VaultItem) => inside.signingInAs(kept));
   const [accountsInside, accountsElsewhere] = [new Accounts(keptIn1Password), new Accounts(keptElsewhere)];
 
   return (binned) => {
@@ -239,7 +257,7 @@ export function archiveChecker(keptIn1Password: VaultItem[], keptElsewhere: Vaul
     const needs = here.map((kept) => [kept]);
     for (const kept of elsewhere) {
       // Fine if this one has a newer password, say, and 1Password has that too
-      const alsoIn1Password = inside.signingInAs(kept).filter((other) => holdsWhatTheyShare(other, binned, kept));
+      const alsoIn1Password = alsoInside(kept).filter((other) => holdsWhatTheyShare(other, binned, kept, effort));
       if (alsoIn1Password.length === 0) return "kept elsewhere";
       needs.push(alsoIn1Password);
     }
@@ -305,8 +323,9 @@ const actionOf = (ci: ClassifiedItem, decisions: Decisions) => decisions[ci.item
 /** Works out which copies are safe to bin. Never touches a login that already has a choice. */
 export function planCopyBins(groups: DuplicateGroup[], decisions: Decisions): BinPlan {
   const plan: BinPlan = { bins: [], heldBack: 0 };
+  const effort = new Effort();
   for (const group of groups) {
-    const staying = new Keepers();
+    const staying = new Keepers(effort);
     const passwords = new Set<string | undefined>();
     const stays = (item: VaultItem) => {
       staying.add(item);
@@ -322,7 +341,7 @@ export function planCopyBins(groups: DuplicateGroup[], decisions: Decisions): Bi
           factsIn(b).size + (b._extras?.length ?? 0) - factsIn(a).size - (a._extras?.length ?? 0) ||
           hostsIn(b).size - hostsIn(a).size ||
           notesIn(b).length - notesIn(a).length ||
-          (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""),
+          Number((b.updatedAt ?? "") > (a.updatedAt ?? "")) - Number((b.updatedAt ?? "") < (a.updatedAt ?? "")),
       );
     for (const item of undecided) {
       if (staying.covering(item).length > 0) {
@@ -339,7 +358,7 @@ export function planCopyBins(groups: DuplicateGroup[], decisions: Decisions): Bi
 /** In the junk pile, only true copies of a login kept elsewhere can go in one tap. */
 export function planJunkBins(result: ClassificationResult, decisions: Decisions): BinPlan {
   const plan: BinPlan = { bins: [], heldBack: 0 };
-  const keepers = new Keepers();
+  const keepers = new Keepers(new Effort());
   for (const ci of result.items) {
     if (ci.junkReasons.length > 0 || !["keep", "move"].includes(actionOf(ci, decisions))) continue;
     keepers.add(ci.item);

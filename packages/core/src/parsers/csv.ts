@@ -1,7 +1,7 @@
 import type { ImportSource, ParseResult, VaultItem } from "../types";
 import { clip, extractEmailDomain, getCanonicalDomain } from "../utils/domain";
 import { stableItemId } from "../utils/hash";
-import { checkCount, MOST_COLUMNS, MOST_LOGINS } from "../utils/limits";
+import { checkCount, MOST_COLUMNS, MOST_LOGINS, once } from "../utils/limits";
 
 /**
  * Pure RFC-4180 CSV parser handling UTF-8 BOM, CRLF/LF line endings,
@@ -102,6 +102,10 @@ const HOUSEKEEPING_COLUMNS = [
   "type", "fav", "favorite", "reprompt", "httprealm", "formactionorigin", "guid",
   "timecreated", "timelastused", "timepasswordchanged", "createtime", "modifytime",
 ];
+/** What kind of row it is, in LastPass and Bitwarden files. */
+const TYPE_COLUMNS = ["type"];
+/** Nobody has a new line in one of these. */
+const ONE_LINE_COLUMNS = [...PASSWORD_COLUMNS, ...USERNAME_COLUMNS, ...TOTP_COLUMNS, ...EMAIL_COLUMNS];
 const KNOWN_COLUMNS = new Set([
   ...URL_COLUMNS, ...USERNAME_COLUMNS, ...PASSWORD_COLUMNS, ...TITLE_COLUMNS, ...NOTE_COLUMNS,
   ...FOLDER_COLUMNS, ...TOTP_COLUMNS, ...EMAIL_COLUMNS, ...HOUSEKEEPING_COLUMNS, MORE_URLS_COLUMN,
@@ -109,21 +113,29 @@ const KNOWN_COLUMNS = new Set([
 
 /** Everything filled in under these headings, exactly as written and with the main one first. */
 function cellsUnder(headers: string[], row: string[], names: string[]): { at: number; value: string }[] {
-  return names.flatMap((name) =>
-    headers.flatMap((h, at) => (h === name && (row[at] ?? "").trim() !== "" ? [{ at, value: row[at]! }] : [])),
-  );
+  return columnsFor(headers)(names).flatMap((at) => ((row[at] ?? "").trim() !== "" ? [{ at, value: row[at]! }] : []));
 }
+
+/** Which columns have these headings. Worked out once for each file, because every row needs it. */
+const columnsFor = once((headers: string[]) =>
+  once((names: string[]) => names.flatMap((name) => headers.flatMap((h, at) => (h === name ? [at] : [])))),
+);
 
 /** Splits a cell with several addresses in it. A comma or space only counts when another address starts after it. */
 export function splitAddresses(cell: string): string[] {
-  const found = [""];
-  const parts = cell.split(/([\s,]+)/); // a word, then a gap, then a word
-  for (let i = 0; i < parts.length; i += 2) {
-    const word = parts[i]!;
-    if (i > 0 && /^[a-z][a-z0-9+.-]*:\/\//i.test(word)) found.push(word);
-    else found[found.length - 1] += (parts[i - 1] ?? "") + word;
+  const found: string[] = [];
+  let from = 0;
+  for (let at = cell.indexOf("://"); at !== -1; at = cell.indexOf("://", at + 3)) {
+    // Back over the https part, then over the gap before it
+    let start = at;
+    while (start > from && /[a-z0-9+.-]/i.test(cell[start - 1]!)) start--;
+    let gap = start;
+    while (gap > from && /[\s,]/.test(cell[gap - 1]!)) gap--;
+    if (gap === start || !/[a-z]/i.test(cell[start]!)) continue;
+    found.push(cell.slice(from, gap));
+    from = start;
   }
-  return found;
+  return [...found, cell.slice(from)];
 }
 
 /** Reads Proton's list of addresses, or gives up if it isn't one. */
@@ -143,17 +155,18 @@ function readUrlList(cell: string): string[] | null {
  * can close it neatly several rows later, and nothing else about the file looks wrong.
  */
 function hasSwallowedRow(headers: string[], row: string[], separator: string): boolean {
-  const single = [...PASSWORD_COLUMNS, ...USERNAME_COLUMNS, ...TOTP_COLUMNS, ...EMAIL_COLUMNS];
-  if (cellsUnder(headers, row, single).some(({ value }) => /[\r\n]/.test(value))) return true;
+  if (cellsUnder(headers, row, ONE_LINE_COLUMNS).some(({ value }) => /[\r\n]/.test(value))) return true;
   const urlAt = headers.findIndex((h) => URL_COLUMNS.includes(h));
-  return row.some((cell) =>
-    cell
-      .split(/[\r\n]+/)
-      .slice(1)
-      .some((line) => {
-        const cells = line.split(separator);
-        return cells.length >= headers.length - 1 && /^\s*"?[a-z][a-z0-9+.-]*:\/\//i.test(cells[urlAt] ?? "");
-      }),
+  return row.some(
+    (cell) =>
+      /[\r\n]/.test(cell) &&
+      cell
+        .split(/[\r\n]+/)
+        .slice(1)
+        .some((line) => {
+          const cells = line.split(separator);
+          return cells.length >= headers.length - 1 && /^\s*"?[a-z][a-z0-9+.-]*:\/\//i.test(cells[urlAt] ?? "");
+        }),
   );
 }
 
@@ -201,6 +214,8 @@ export function parseCsvExport(rawText: string, fileName: string): ParseResult {
   const warnings: string[] = [];
   const items: VaultItem[] = [];
   const unread = new Set<string>();
+  const unknown = headers.flatMap((h, at) => (KNOWN_COLUMNS.has(h) ? [] : [at]));
+  const passwordsAt = headers.flatMap((h, at) => (PASSWORD_COLUMNS.includes(h) ? [at] : []));
   let skippedNonLogins = 0;
   let noPassword = 0;
   let coded = 0;
@@ -208,10 +223,10 @@ export function parseCsvExport(rawText: string, fileName: string): ParseResult {
   for (let i = 1; i < rows.length; i++) {
     const row = rows[i]!;
     const first = (names: string[]) => cellsUnder(headers, row, names)[0]?.value ?? "";
-    const typeCol = first(["type"]).trim().toLowerCase();
+    const typeCol = first(TYPE_COLUMNS).trim().toLowerCase();
     const urls = cellsUnder(headers, row, URL_COLUMNS).map((c) => c.value.trim());
     // Spaces can be a real password, so this one is never tidied or skipped
-    const passwords = headers.flatMap((h, at) => (PASSWORD_COLUMNS.includes(h) && row[at] ? [{ at, value: row[at] }] : []));
+    const passwords = passwordsAt.flatMap((at) => (row[at] ? [{ at, value: row[at] }] : []));
     const password = passwords[0]?.value;
     const isLastPassNote = urls[0] === "http://sn" && !password;
     if ((typeCol && typeCol !== "login" && typeCol !== "password") || isLastPassNote) {
@@ -219,7 +234,7 @@ export function parseCsvExport(rawText: string, fileName: string): ParseResult {
       continue;
     }
 
-    const lost = new Set(headers.flatMap((h, at) => (!KNOWN_COLUMNS.has(h) && !/^(\s*|\[\s*\]|false)$/i.test(row[at]!) ? [at] : [])));
+    const lost = new Set(unknown.filter((at) => !/^(\s*|\[\s*\]|false)$/i.test(row[at]!)));
     // Two columns can mean the same thing. A spare web address, username or note goes in the notes, and the rest is reported.
     const [title = "", folder = "", totp = ""] = [TITLE_COLUMNS, FOLDER_COLUMNS, TOTP_COLUMNS].map((names) => {
       const [main, ...spare] = cellsUnder(headers, row, names);
@@ -287,7 +302,9 @@ export function parseCsvExport(rawText: string, fileName: string): ParseResult {
     );
   }
   if (unread.size > 0) {
-    warnings.push(`"${fileName}" has columns that won't be carried over: ${clip([...unread].map((name) => clip(name, 60)).join(", "))}.`);
+    const named = [...unread].slice(0, 40).map((name) => clip(name, 60));
+    const more = unread.size - named.length;
+    warnings.push(`"${fileName}" has columns that won't be carried over: ${named.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`);
   }
   if (headers.includes("login_uri")) {
     warnings.push("Tip: Bitwarden's .json export carries over more than its CSV, such as cards, passkeys and extra fields.");

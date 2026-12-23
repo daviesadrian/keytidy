@@ -12,8 +12,9 @@ import {
   type VaultItem,
 } from "../src/index";
 
-// Each of these used to freeze the page for minutes. They take a second or so now, so the limit has plenty of room in it.
-const LIMIT = 20_000;
+// Each of these used to freeze the page for seconds or minutes. A step is what the page does in one go, and the slowest
+// take about a second on a laptop. GitHub's computers are slower, so there's some room in this.
+const LIMIT = 5_000;
 setDefaultTimeout(120_000);
 
 const MANY = 20_000;
@@ -47,18 +48,34 @@ const onePassword = (count: number, uuid: (i: number) => string) =>
     }],
   });
 
+/** Does one step, and complains if the page would have been stuck for too long. */
+async function step<T>(name: string, work: () => T | Promise<T>): Promise<T> {
+  const start = performance.now();
+  const answer = await work();
+  expect([name, performance.now() - start < LIMIT]).toEqual([name, true]);
+  return answer;
+}
+
 /** Everything the page works out once a file is open, and when everything is saved. */
 async function useAll(items: VaultItem[]) {
-  const sorted = await classifyVaultItems(items);
-  const { bins } = planCopyBins(sorted.duplicateGroups, {});
-  planJunkBins(sorted, {});
-  differentEndings(items);
+  const sorted = await step("sort", () => classifyVaultItems(items));
+  const { bins } = await step("copies", () => planCopyBins(sorted.duplicateGroups, {}));
+  await step("copies in every pile on screen", () => sorted.duplicateGroups.slice(0, 30).map((group) => planCopyBins([group], {})));
+  await step("junk", () => planJunkBins(sorted, {}));
+  await step("endings", () => differentEndings(items));
   const binned = (ids: string[]) => Object.fromEntries(ids.map((id) => [id, { action: "bin" as const }]));
-  exportOnePasswordCliScript(items, binned(bins));
-  exportOnePasswordCliScript(items, binned(items.filter((_, i) => i % 2).map((i) => i.id)));
-  exportBitwardenJson(items, Object.fromEntries(items.map((i) => [i.id, { action: "move" as const, targetVault: "Old" }])));
+  await step("script for the copies", () => exportOnePasswordCliScript(items, binned(bins)));
+  const others = items.filter((_, i) => i % 2).map((i) => i.id);
+  const { script } = await step("script for half of them", () => exportOnePasswordCliScript(items, binned(others)));
+  expect(script.length).toBeLessThan(100_000_000);
+  await step("clean file", () =>
+    exportBitwardenJson(items, Object.fromEntries(items.map((i) => [i.id, { action: "move" as const, targetVault: "Old" }]))),
+  );
   return bins;
 }
+
+/** A name in Chinese letters, different for each number. */
+const chinese = (length: number, i: number) => list(length, (j) => String.fromCharCode(0x4e00 + ((j * 7 + i) % 20_000))).join("");
 
 describe("a nasty file can't freeze the page", () => {
   test.each<[string, string, () => string, number]>([
@@ -72,13 +89,56 @@ describe("a nasty file can't freeze the page", () => {
     ["huge notes beside thousands of short ones", "a.json", () => bitwarden(MANY, (i) => ({ notes: i < 45 ? "z".repeat(LONG) + i : `n${i}` })), MANY],
     ["thousands of 1Password logins for one website", "a.1pux", () => onePassword(MANY, (i) => `u${i}`), MANY],
     ["thousands of 1Password logins with one ID", "a.1pux", () => onePassword(MANY, () => "u"), MANY],
+    ["www over and over in an address that doesn't work", "a.csv", () => `${HEAD}a,https://${"www.".repeat(LONG / 4)}@shop.example:99999,sam,pw,`, 1],
+    ["notes made to be slow to search", "a.json", () => bitwarden(13_000, (i) => ({ notes: i < 50 ? `k${i}\n${"b\n".repeat(4950)}` : `n${i}\nc\n${"b\n".repeat(1100)}` })), 13_000],
+    ["the same notes, in lots of piles", "a.json", () => bitwarden(3000, (i) => ({ username: `sam${i % 30}`, notes: i < 1500 ? `k${i}\n${"b\n".repeat(4950)}` : `n${i}\nc\n${"b\n".repeat(1100)}` })), 3000],
+    ["very long names in Chinese", "a.json", () => bitwarden(2000, (i) => ({ uri: `https://${chinese(800, i)}.example` })), 2000],
+    ["very long names in Chinese, after extra slashes", "a.json", () => bitwarden(2000, (i) => ({ uri: `https:///\\\t/x@${chinese(800, i)}.example` })), 2000],
+    ["the longest names there can be in Chinese", "a.json", () => bitwarden(MANY, (i) => ({ uri: `https://${list(4, (k) => chinese(62, i + k * 99)).join(".")}` })), MANY],
+    ["hundreds of extra details in every login", "a.json", () => bitwarden(MANY, (i) => ({ fields: [...list(300, (n) => n), `u${i}`] })), MANY],
+    ["as many columns as it takes", "a.csv", () => `password,${list(499, (i) => `x${i}`).join(",")}\n${`pw${",y".repeat(499)}\n`.repeat(MANY)}`, MANY],
+    ["as many note columns as it takes", "a.csv", () => `password${",note".repeat(499)}\n${`pw${",y".repeat(499)}\n`.repeat(MANY)}`, MANY],
+    ["millions of gaps in an address", "a.csv", () => `${HEAD}a,${"a ".repeat(20 * LONG)},sam,pw,`, 1],
+    ["a very long password on a login with thousands of addresses", "a.json", () => bitwarden(2, () => ({ password: "p".repeat(LONG) })).replaceAll('"uris":[', `"uris":[${list(15_000, (i) => `{"uri":"https://s${i}.example"},`).join("")}`), 2],
   ])("%s", async (_, name, make, count) => {
     const text = make();
-    const start = performance.now();
-    const { items } = await load(name, text);
+    const { items } = await step("open", () => load(name, text));
     expect(items).toHaveLength(count);
     await useAll(items);
-    expect(performance.now() - start).toBeLessThan(LIMIT);
+  });
+
+  // Some are only slow when 1Password is open beside another app's file
+  test.each<[string, (i: number) => object, (i: number) => object]>([
+    ["very long passwords", () => ({}), (i) => ({ password: i < 40 ? "q".repeat(LONG / 2) + i : `pw${i}` })],
+    ["thousands of short lines in the notes", (i) => ({ notesPlain: list(400, (n) => `${i} ${n}`).join("\n") }), (i) => ({ password: `pw${i}`, notes: "x" })],
+  ])("%s, with two files open", async (_, mine, theirs) => {
+    const logins = JSON.parse(onePassword(8000, (i) => `u${i}`));
+    logins.accounts[0].vaults[0].items.forEach((item: { details: object }, i: number) => Object.assign(item.details, mine(i)));
+    const one = await step("open", () => load("a.1pux", JSON.stringify(logins)));
+    const two = await step("open", () => load("b.json", bitwarden(45, theirs)));
+    await useAll([...one.items, ...two.items]);
+  });
+
+  test("a huge note on a 1Password login with thousands of versions", async () => {
+    const logins = JSON.parse(onePassword(5000, () => "u"));
+    logins.accounts[0].vaults[0].items.forEach((item: object, i: number) => Object.assign(item, { updatedAt: i ? 1_600_000_000 : 1_700_000_000 }));
+    logins.accounts[0].vaults[0].items[0].details.notesPlain = "n".repeat(20 * LONG);
+    const { items } = await step("open", () => load("a.1pux", JSON.stringify(logins)));
+    const { leftOut } = await step("script", () => exportOnePasswordCliScript(items, { [items[5]!.id]: { action: "bin" } }));
+    expect(leftOut.join()).toContain("keeping the same 1Password item");
+  });
+
+  test("very long names on the logins that a lot of others rely on", async () => {
+    const logins = JSON.parse(onePassword(4000, (i) => `u${i}`));
+    logins.accounts[0].vaults[0].items.forEach((item: { overview: { title: string } }, i: number) => {
+      if (i < 40) item.overview.title = "n".repeat(LONG / 2) + i;
+    });
+    const { items } = await step("open", () => load("a.1pux", JSON.stringify(logins)));
+    const { script, leftOut } = await step("script", () =>
+      exportOnePasswordCliScript(items, Object.fromEntries(items.slice(40).map((i) => [i.id, { action: "bin" }]))),
+    );
+    expect(script.length).toBeLessThan(20_000_000);
+    expect(leftOut.join()).toContain("too many logins for the same website");
   });
 
   test.each<[string, string, () => string]>([
@@ -87,26 +147,36 @@ describe("a nasty file can't freeze the page", () => {
     ["too many logins", "a.json", () => bitwarden(MANY + 1, () => ({}))],
     ["too many folders", "a.json", () => bitwarden(1, () => ({}), { folders: list(MANY + 1, (i) => ({ id: `f${i}`, name: `F${i}` })) })],
     ["too many 1Password logins", "a.1pux", () => onePassword(MANY + 1, (i) => `u${i}`)],
-    ["too many addresses", "a.json", () => bitwarden(1, () => ({})).replace('"uris":[', `"uris":[${'{"uri":"https://shop.example"},'.repeat(100_000)}`)],
+    ["too many addresses", "a.json", () => bitwarden(1, () => ({})).replace('"uris":[', `"uris":[${'{"uri":"https://shop.example"},'.repeat(40_000)}`)],
     ["boxes inside boxes", "a.json", () => bitwarden(2, () => ({ fields: "HERE" })).replace('"HERE"', "[".repeat(50_000) + "]".repeat(50_000))],
   ])("%s, so the file is left out with a reason", async (_, name, make) => {
     const text = make();
-    const start = performance.now();
-    const { items, warnings } = await load(name, text);
+    const { items, warnings } = await step("open", () => load(name, text));
     expect(items).toEqual([]);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]!.length).toBeLessThan(300);
-    expect(performance.now() - start).toBeLessThan(LIMIT);
   });
 
   test("the most it takes still opens", async () => {
     expect((await load("a.csv", HEAD + "a,https://shop.example,sam,pw,\n".repeat(MANY))).items).toHaveLength(MANY);
   });
 
-  test("a huge list of column names doesn't fill the screen", async () => {
+  test("a huge list of column names doesn't fill the screen, and an ordinary one is all there", async () => {
     const { items, warnings } = await load("a.csv", `password,${list(400, (i) => `${"x".repeat(5000)}${i}`).join(",")}\npw${",y".repeat(400)}`);
     expect(items).toHaveLength(1);
-    expect(Math.max(...warnings.map((w) => w.length))).toBeLessThan(600);
+    expect(Math.max(...warnings.map((w) => w.length))).toBeLessThan(3000);
+    expect(warnings.join()).toContain(", and 360 more.");
+
+    const names = list(18, (i) => `an ordinary column name ${i}`);
+    const ordinary = await load("a.csv", `password,${names.join(",")}\npw${",y".repeat(18)}`);
+    expect(ordinary.warnings.join()).toContain(`won't be carried over: ${names.join(", ")}.`);
+  });
+
+  test("two very long addresses that only differ past what's shown are pointed out", async () => {
+    const page = "a".repeat(400);
+    const { items } = await load("a.csv", `${HEAD}a,https://shop.example/${page}1,sam,pw,\na,https://shop.example/${page}2,sam,pw,\n`);
+    expect([...differentEndings(items).values()]).toEqual(["(too long to show)", "(too long to show)"]);
+    expect(planCopyBins((await classifyVaultItems(items)).duplicateGroups, {}).bins).toEqual([]);
   });
 });
 

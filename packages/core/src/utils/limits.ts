@@ -1,6 +1,6 @@
 /** More than anybody has, but few enough that the page can sort them without freezing. */
 export const MOST_LOGINS = 20_000;
-export const MOST_ADDRESSES = 100_000;
+export const MOST_ADDRESSES = 40_000;
 export const MOST_COLUMNS = 500;
 /** How many boxes inside boxes a file can have. Real exports have fewer than ten. */
 const DEEPEST = 100;
@@ -26,6 +26,56 @@ export function readJson(text: string): unknown {
     else if (ch === "}" || ch === "]") depth--;
   }
   return JSON.parse(text);
+}
+
+/**
+ * How much comparing one job can do. A real vault needs a tiny part of it. When it runs out Keytidy can't be sure about
+ * the logins that are left, so they stay where they are.
+ */
+export class Effort {
+  private left = 10_000_000;
+
+  spend(amount: number): boolean {
+    if (amount > this.left) return false;
+    this.left -= amount;
+    return true;
+  }
+}
+
+/** Works something out once for each login, because it's needed again every time two are compared. */
+export function once<K extends object, T>(work: (item: K) => T): (item: K) => T {
+  const done = new WeakMap<K, { answer: T }>();
+  return (item) => {
+    const known = done.get(item) ?? { answer: work(item) };
+    done.set(item, known);
+    return known.answer;
+  };
+}
+
+/** Gives the same text the same number each time, so a very long password only has to be read once. */
+export function numbered(): (text: string) => number {
+  const seen = new Map<string, number>();
+  return (text) => {
+    const known = seen.get(text) ?? seen.size;
+    seen.set(text, known);
+    return known;
+  };
+}
+
+/** The same answer as whole.includes(part), which crawls on text made to trip it up. This reads each of them once. */
+export function contains(whole: string, part: string): boolean {
+  const back = new Int32Array(part.length); // how much of `part` still matches after a letter that doesn't
+  for (let i = 1, same = 0; i < part.length; i++) {
+    while (same > 0 && part.charCodeAt(i) !== part.charCodeAt(same)) same = back[same - 1]!;
+    if (part.charCodeAt(i) === part.charCodeAt(same)) same++;
+    back[i] = same;
+  }
+  for (let i = 0, same = 0; i < whole.length && same < part.length; i++) {
+    while (same > 0 && whole.charCodeAt(i) !== part.charCodeAt(same)) same = back[same - 1]!;
+    if (whole.charCodeAt(i) === part.charCodeAt(same)) same++;
+    if (same === part.length) return true;
+  }
+  return part === "";
 }
 
 /** Adds to the list kept under this name, or starts one. */

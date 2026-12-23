@@ -155,7 +155,7 @@ bash ~/Downloads/keytidy-1password-cleanup.sh --apply
 
 - Anything you binned goes to 1Password's **Archive**. You can restore it whenever you like.
 - Anything you moved is copied to the new vault and the original goes to **Recently Deleted**, where 1Password keeps it for 30 days. That's how 1Password does every move. The new vault may be shared with other people, so check who can see it.
-- It only touches logins that came from your 1Password export, and it checks each one with 1Password first. If the ID, name and username don't all match, it leaves that login alone and tells you.
+- It only touches logins that came from your 1Password export, and it checks each one with 1Password first. If the ID, name and username don't all match, it leaves that login alone and tells you. It also leaves out any that have no name in 1Password.
 - It won't archive a login if the matching copy you're keeping is only in another app, such as Chrome, or has gone from 1Password since your export. It tells you when it leaves any.
 - If the same item is in an old export and a new one, it's left alone unless you've binned or moved both. Only the newest one counts as what 1Password holds now.
 - It can't tell if you've changed anything else since your export, such as a password. If you have, export again before you run it.

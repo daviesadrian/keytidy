@@ -2,7 +2,7 @@ import type { ClassifiedItem, ClosureDifficulty, DecisionRecord, VaultItem } fro
 import { archiveChecker } from "../triage/safeBin";
 import { withoutEnding } from "../utils/domain";
 import { isSafeHttpUrl } from "../utils/hash";
-import { addTo } from "../utils/limits";
+import { addTo, once } from "../utils/limits";
 
 function escapeCsvCell(value: string): string {
   const safe = value ?? "";
@@ -263,6 +263,9 @@ function shellExact(value: string): string {
   return `$'${oneLine.replace(/[\\']/g, "\\$&").replace(odd, asCode)}'`;
 }
 
+/** A name with nothing in it that shows up on the screen. */
+const LOOKS_EMPTY = /^[\p{C}\p{Z}\u2800\u3164]*$/u;
+
 /** What has to match before the script touches anything. The ID, the name and the username. */
 function whoItIs(item: VaultItem): string {
   // eslint-disable-next-line no-control-regex
@@ -360,8 +363,9 @@ export function exportOnePasswordCliScript(
   const moves: { item: VaultItem; targetVault: string }[] = [];
   /** `needs` is lists of logins. 1Password has to have at least one from each before this can go. */
   const archives: { item: VaultItem; needs: VaultItem[][] }[] = [];
-  const left = { otherApp: 0, noId: 0, sameItemKept: 0, keptElsewhere: 0, tooMany: 0, noVault: 0, twoVaults: 0 };
-  let roomFor = 100_000; // logins to look up, so the script never gets too big to save
+  const left = { otherApp: 0, noId: 0, noName: 0, sameItemKept: 0, keptElsewhere: 0, tooMany: 0, noVault: 0, twoVaults: 0 };
+  let room = 10_000_000; // letters for the logins it looks up, so the script never gets too big to save
+  const who = once(whoItIs);
 
   // One entry for each item in 1Password, however many of the exports it's in
   const rowsById = new Map<string, VaultItem[]>();
@@ -377,20 +381,22 @@ export function exportOnePasswordCliScript(
     else addTo(rowsById, id, item);
   }
 
-  for (const rows of rowsById.values()) {
+  const entries = Array.from(rowsById.values(), (rows) => ({ rows, now: latestRow(rows) }));
+  for (const { rows, now } of entries) {
     const kept = rows.filter((row) => actionFor(row) !== "bin");
     if (kept.length === 0) continue;
-    const now = latestRow(rows);
     if (now) keptIn1Password.push(now);
-    keptElsewhere.push(...kept.filter((row) => !now || contentsOf(row) !== contentsOf(now)));
+    const holds = now && contentsOf(now);
+    for (const row of kept) if (!now || contentsOf(row) !== holds) keptElsewhere.push(row);
   }
 
   const canArchive = archiveChecker(keptIn1Password, keptElsewhere);
-  for (const rows of rowsById.values()) {
+  for (const { rows, now } of entries) {
     const actions = new Set(rows.map(actionFor));
     if (!actions.has("move") && !actions.has("bin")) continue;
-    const item = latestRow(rows) ?? rows.at(-1)!;
+    const item = now ?? rows.at(-1)!;
     if (actions.has("keep") || actions.has("close_first")) left.sameItemKept++;
+    else if (LOOKS_EMPTY.test(item.sourceTitle ?? item.title)) left.noName++;
     else if (actions.has("move")) {
       const marked = rows.filter((r) => actionFor(r) === "move");
       const targets = [...new Set(marked.map((r) => decisions[r.id]?.targetVault?.trim() ?? ""))].filter(Boolean);
@@ -398,10 +404,22 @@ export function exportOnePasswordCliScript(
       else if (targets.length === 0) left.noVault++;
       else left.twoVaults++;
     } else {
-      const answers = isSample ? [] : rows.map(canArchive);
-      const needs = answers.flatMap((answer) => (typeof answer === "string" ? [] : answer.needs));
-      if (answers.includes("kept elsewhere")) left.keptElsewhere++;
-      else if (answers.includes("too many to check") || (roomFor -= needs.flat().length) < 0) left.tooMany++;
+      const needs: VaultItem[][] = [];
+      let tooMany = false;
+      let elsewhere = false;
+      for (const row of isSample ? [] : rows) {
+        const answer = canArchive(row);
+        elsewhere ||= answer === "kept elsewhere";
+        tooMany ||= answer === "too many to check";
+        if (elsewhere) break;
+        for (const any of typeof answer === "string" || tooMany ? [] : answer.needs) {
+          room -= any.reduce((sum, login) => sum + who(login).length, 0);
+          tooMany ||= room < 0;
+          if (!tooMany) needs.push(any);
+        }
+      }
+      if (elsewhere) left.keptElsewhere++;
+      else if (tooMany) left.tooMany++;
       else archives.push({ item, needs });
     }
   }
@@ -416,6 +434,7 @@ export function exportOnePasswordCliScript(
     left.noVault > 0 && `Left out ${left.noVault} marked Move with no vault name.`,
     left.twoVaults > 0 && `Left out ${left.twoVaults} marked Move to two different vaults.`,
     left.noId > 0 && `Left out ${left.noId} without a proper 1Password ID.`,
+    left.noName > 0 && `Left out ${left.noName} with no name in 1Password, because there's no way to show you which one it is.`,
   ].filter((line): line is string => Boolean(line));
 
   const vaults = [...new Set(moves.map((m) => m.targetVault))];
@@ -428,6 +447,8 @@ export function exportOnePasswordCliScript(
     "#   3. If a login fails, it carries on and lists it at the end.",
     "#   4. There are no passwords or 2FA codes in here.",
     "",
+    "# Names can be in any language, and this stops any of them being misread as part of the script",
+    "LC_ALL=C",
     "set -uo pipefail",
     "",
     "APPLY=0",
@@ -461,12 +482,11 @@ export function exportOnePasswordCliScript(
     READ_LOGINS,
     "",
     "# is_there <id> <name> <username>...  Whether 1Password still has at least one of these, all three the same.",
-    "# If 1Password doesn't list a username, the ID and name have to do.",
     "is_there() {",
-    "  local start",
+    "  local login",
     '  while [[ "$#" -ge 3 ]]; do',
-    "    start=$'\\n'\"$1\"$'\\t'\"$2\"$'\\t'",
-    "    [[ \"$LIVE_LOGINS\" == *\"$start$3\"$'\\n'* || \"$LIVE_LOGINS\" == *\"$start\"$'\\n'* ]] && return 0",
+    "    login=$'\\n'\"$1\"$'\\t'\"$2\"$'\\t'\"$3\"$'\\n'",
+    "    [[ \"$LIVE_LOGINS\" == *\"$login\"* ]] && return 0",
     "    shift 3",
     "  done",
     "  return 1",
@@ -520,7 +540,7 @@ export function exportOnePasswordCliScript(
   );
 
   // The sample was never in 1Password, so there's nothing to check it against, and its script can't be applied
-  const ifSame = (item: VaultItem) => (isSample ? "run_cmd" : `if_same ${whoItIs(item)}`);
+  const ifSame = (item: VaultItem) => (isSample ? "run_cmd" : `if_same ${who(item)}`);
 
   if (moves.length > 0) {
     lines.push("# Moves to another vault");
@@ -539,7 +559,7 @@ export function exportOnePasswordCliScript(
       if (needs.length === 0) lines.push(archive);
       else {
         lines.push(
-          `if ${needs.map((any) => `is_there ${any.map(whoItIs).join(" ")}`).join(" && ")}; then`,
+          `if ${needs.map((any) => `is_there ${any.map(who).join(" ")}`).join(" && ")}; then`,
           `  ${archive}`,
           "else",
           "  LEFT=$((LEFT + 1))",

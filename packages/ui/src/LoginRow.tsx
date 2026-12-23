@@ -1,4 +1,4 @@
-import { clip, describeExtras, isSafeHttpUrl, shortAddress, type ClassifiedItem, type DecisionRecord, type TriageAction } from "../../core/src/index";
+import { clip, describeExtras, isSafeHttpUrl, shownAddress, type ClassifiedItem, type DecisionRecord, type TriageAction } from "../../core/src/index";
 import { ExternalIcon } from "./icons";
 
 const CHOICES: { action: TriageAction; label: string }[] = [
@@ -83,7 +83,7 @@ export function LoginRow({ ci, choice, inGroup, ending, marked, folder, onMark, 
         <div className="kt-row-left">
           <p className="kt-item-title">{clip(item.title)}</p>
           {!inGroup && <p className="kt-item-meta">{clip(item.username) || "No username saved"}</p>}
-          <p className="kt-item-meta">{clip(shortAddress(item.url) || item.canonicalDomain) || "No website saved"}</p>
+          <p className="kt-item-meta">{shownAddress(item.url) || clip(item.canonicalDomain) || "No website saved"}</p>
           <p className="kt-item-meta">
             From {cameFrom(item.sourceLabel)}
             {item.updatedAt ? `, last changed ${plainDate(item.updatedAt)}` : ""}

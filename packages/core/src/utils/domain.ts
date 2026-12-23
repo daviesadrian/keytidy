@@ -62,7 +62,29 @@ export function isIpHost(host: string): boolean {
   return false;
 }
 
-export function extractHost(rawUrl: string): string {
+/** The longest a website's name can be, and each part of it between the dots. */
+const LONGEST_HOST = 253;
+const LONGEST_PART = 63;
+
+/** Whether the website's name is too long to be a real one. Reading those can take the browser seconds each. */
+function isTooLong(url: string): boolean {
+  const name = /^[^/\\?#]*/.exec(url.replace(/[\t\n\r]/g, "").replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/^[/\\]+/, ""))![0];
+  const host = name.slice(name.lastIndexOf("@") + 1).replace(/:\d*$/, "");
+  return host.length > LONGEST_HOST || host.split(".").some((part) => part.length > LONGEST_PART);
+}
+
+/** The address as a browser reads it, or nothing when it can't be a real one. */
+export function readUrl(rawUrl: string): URL | null {
+  const url = rawUrl.trim();
+  if (isTooLong(url)) return null;
+  try {
+    return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`);
+  } catch {
+    return null;
+  }
+}
+
+export function extractHost(rawUrl: string, parsed = readUrl(rawUrl)): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) return "";
   if (APP_ADDRESS.test(trimmed)) {
@@ -70,18 +92,8 @@ export function extractHost(rawUrl: string): string {
     const name = trimmed.replace(APP_ADDRESS, "").split("/")[0]!.split("@").pop() ?? "";
     return name.split(".").filter(Boolean).reverse().join(".").toLowerCase();
   }
-  const withProto = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-  try {
-    const parsed = new URL(withProto);
-    return parsed.hostname.toLowerCase().replace(/\.$/, "");
-  } catch {
-    const cleaned = trimmed
-      .replace(/^[a-z]+:\/\//i, "")
-      .split("/")[0]!
-      .replace(/:\d+$/, "")
-      .toLowerCase();
-    return cleaned;
-  }
+  if (parsed) return parsed.hostname.toLowerCase().replace(/\.$/, "");
+  return /^[^/]*/.exec(trimmed.replace(/^[a-z]+:\/\//i, ""))![0].replace(/:\d+$/, "").toLowerCase();
 }
 
 // A Map, because a plain object also answers to names it was never given, such as "constructor"
@@ -92,7 +104,7 @@ const DOMAIN_ALIASES = new Map([
 ]);
 
 function siteOf(host: string): string {
-  if (host === "localhost" || isIpHost(host)) return host;
+  if (host === "localhost" || host.length > LONGEST_HOST || isIpHost(host)) return host;
   const plain = host.replace(/^www\./, "");
   return getDomain(plain, { allowPrivateDomains: true }) ?? plain;
 }
@@ -115,22 +127,16 @@ const SIGN_IN_PREFIXES = new Set(["www", "m", "mobile", "login", "signin", "sign
  * The exact place a login is used, which is stricter than the website. team-a.slack.com and team-b.slack.com are
  * the same website but two different logins, and so are two apps on localhost.
  */
-export function sameLoginHost(rawUrl: string): string {
+export function sameLoginHost(rawUrl: string, parsed = readUrl(rawUrl)): string {
   const url = rawUrl.trim();
-  const host = extractHost(url);
+  const host = extractHost(url, parsed);
   if (!host) return "";
   const app = APP_ADDRESS.exec(url);
   if (app) return `${app[1]!.toLowerCase()}:${host}`;
   const site = siteOf(host);
   let name = host;
-  while (name.length > site.length && SIGN_IN_PREFIXES.has(name.split(".")[0]!)) name = name.slice(name.indexOf(".") + 1);
-  try {
-    const { port } = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`);
-    if (port) name += `:${port}`;
-  } catch {
-    /* no port to read */
-  }
-  return name;
+  while (name.length > site.length && SIGN_IN_PREFIXES.has(name.slice(0, name.indexOf(".")))) name = name.slice(name.indexOf(".") + 1);
+  return parsed?.port ? `${name}:${parsed.port}` : name;
 }
 
 /** Takes these characters off the end. A pattern like /x+$/ crawls when there's a very long run of them in the middle. */
@@ -152,7 +158,8 @@ export function extractEmailDomain(username: string): string {
 export function detectJunkReasons(url: string, username: string, title: string): string[] {
   const reasons: string[] = [];
   const trimmedUrl = url.trim();
-  const host = extractHost(trimmedUrl);
+  const parsed = readUrl(trimmedUrl);
+  const host = extractHost(trimmedUrl, parsed);
 
   if (!trimmedUrl && !username.trim()) {
     reasons.push("No website or username");
@@ -178,23 +185,11 @@ export function detectJunkReasons(url: string, username: string, title: string):
     reasons.push("Test website");
   }
 
-  if (trimmedUrl) {
-    try {
-      const withProto = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmedUrl) ? trimmedUrl : `https://${trimmedUrl}`;
-      const u = new URL(withProto);
-      for (const pattern of JUNK_PATH_PATTERNS) {
-        if (pattern.re.test(u.pathname)) {
-          reasons.push(pattern.reason);
-          break;
-        }
-      }
-      if (u.port && !["80", "443"].includes(u.port)) {
-        reasons.push("Unusual web address");
-      }
-    } catch {
-      if (!host) reasons.push("The web address doesn't work");
-    }
-  }
+  if (parsed) {
+    const page = JUNK_PATH_PATTERNS.find((pattern) => pattern.re.test(parsed.pathname));
+    if (page) reasons.push(page.reason);
+    if (parsed.port && !["80", "443"].includes(parsed.port)) reasons.push("Unusual web address");
+  } else if (trimmedUrl && !host) reasons.push("The web address doesn't work");
 
   if (!username.trim() && /^(untitled|login|password|saved password)$/i.test(title.trim())) {
     reasons.push("Saved with no details");
@@ -214,11 +209,15 @@ export const shortAddress = (url: string): string =>
 /** Keeps something very long from filling the screen. */
 export const clip = (text: string, most = 300): string => (text.length > most ? `${text.slice(0, most)}...` : text);
 
+/** The part of an address there's room for on the screen. */
+export const shownAddress = (url: string): string => clip(shortAddress(url));
+
 const SECRET_NAME = /token|code|key|secret|reset|otp|pass|pwd|sig|auth|session|sid|ticket|hash|nonce|state|verif|confirm|invite/i;
 const looksSecret = (value: string) => value.length > 24 || (value.length >= 12 && /\d/.test(value));
 
-/** What shortAddress leaves off, with anything that could be a reset code swapped for the word hidden. */
+/** What shownAddress leaves off, with anything that could be a reset code swapped for the word hidden. */
 export function addressEnding(url: string): string {
+  if (shownAddress(url) !== shortAddress(url)) return "(too long to show)";
   const at = url.search(/[?#]/);
   if (at < 0) return "";
   const ending = url.slice(at).replace(/[^?#&]+/g, (part) => {
@@ -238,12 +237,13 @@ export function addressEnding(url: string): string {
 export function differentEndings(items: { id: string; url: string; username: string }[]): Map<string, string> {
   const alike = new Map<string, typeof items>();
   for (const item of items) {
-    const key = `${shortAddress(item.url).toLowerCase()} ${normalizeUsername(item.username)}`;
+    const key = `${shownAddress(item.url).toLowerCase()} ${normalizeUsername(item.username)}`;
     addTo(alike, key, item);
   }
   const endings = new Map<string, string>();
   for (const group of alike.values()) {
-    const rest = (url: string) => /[?#].*$/s.exec(url)?.[0] ?? "";
+    if (group.length < 2) continue;
+    const rest = (url: string) => (shownAddress(url) === shortAddress(url) ? "" : shortAddress(url)) + (/[?#].*$/s.exec(url)?.[0] ?? "");
     if (new Set(group.map((item) => rest(item.url))).size < 2) continue;
     for (const item of group) endings.set(item.id, addressEnding(item.url));
   }

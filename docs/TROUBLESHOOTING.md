@@ -37,7 +37,7 @@ Make the vault in 1Password first, with exactly the same name, then run the scri
 
 ### The 1Password script left some alone
 
-If it says 1Password has no login with that ID, name and username, it's been renamed, moved or archived since your export. You'll see that for the ones it's already done if you run it twice. Export again and make a new script.
+If it says 1Password has no login with that ID, name and username, it's been renamed, moved or archived since your export. You'll see that for the ones it's already done if you run it twice. Export again and make a new script. If it says that about every login, update `op` and try again, because an old version may not list usernames.
 
 It also leaves a login alone when archiving it could leave you without it. Either the matching copy you're keeping is only in another app or an older export, or it's been renamed or gone from 1Password since, or you're keeping the same item from another export. If you still want it gone, make sure the right login is in 1Password, then archive the old one there yourself.
 
