@@ -102,14 +102,19 @@ test("a damaged .1pux is left out, even when it still reads as a list of logins"
   }
 });
 
-/** Runs this somewhere else, and says what it printed and the most memory it used in MB. */
+/**
+ * Runs this somewhere else, and says what it printed and the most memory it used in MB. Linux starts a program's
+ * maxRSS at the size of whatever launched it, which is all these tests here, so there it looks up its own.
+ */
 function inItsOwnProcess(code: string): { said: string; memory: number } {
   const run = Bun.spawnSync(["bun", "-e", `
     const { classifyVaultItems, parseVaultFile, planCopyBins } = await import("${import.meta.dir}/../src/index.ts");
     const load = (name, text) => parseVaultFile({ name, bytes: typeof text === "string" ? new TextEncoder().encode(text) : text });
     ${code}
+    if (process.platform === "linux") console.error(require("node:fs").readFileSync("/proc/self/status", "utf8"));
   `]);
-  return { said: run.stdout.toString().trim(), memory: run.resourceUsage.maxRSS / 1e6 };
+  const own = /VmHWM:\s*(\d+) kB/.exec(run.stderr.toString())?.[1];
+  return { said: run.stdout.toString().trim(), memory: own ? (Number(own) * 1024) / 1e6 : run.resourceUsage.maxRSS / 1e6 };
 }
 
 /** Does one step, and complains if the page would have been stuck for too long. */
