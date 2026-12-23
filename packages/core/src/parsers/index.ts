@@ -1,5 +1,6 @@
-import type { ParseResult } from "../types";
+import type { ParseResult, VaultItem } from "../types";
 import { fingerprintBytes, stableItemId } from "../utils/hash";
+import { MOST_ADDRESSES, MOST_LOGINS, TooMuchInFile } from "../utils/limits";
 import { parseBitwardenJson } from "./bitwardenJson";
 import { parseCsvExport } from "./csv";
 import { parseOnePassword1pux } from "./onePassword1pux";
@@ -21,6 +22,23 @@ function decodeText(bytes: Uint8Array): string | null {
   }
 }
 
+const leftOut = (fileName: string, why: string): ParseResult => ({
+  source: "generic_csv",
+  sourceLabel: "File left out",
+  fileName,
+  items: [],
+  warnings: [`"${fileName}" was left out. ${why}`],
+});
+
+const TOO_MUCH = `It has more in it than Keytidy can sort without freezing. The most it takes is ${MOST_LOGINS.toLocaleString("en-GB")} logins in one file.`;
+
+/** Every web address in the file, because one login can hold thousands of them. */
+const countAddresses = (items: VaultItem[]) =>
+  items.reduce((sum, item) => {
+    const uris = (item._rawBitwardenItem?.login as { uris?: unknown } | undefined)?.uris;
+    return sum + (item._moreUrls?.length ?? 0) + (Array.isArray(uris) ? uris.length : 0);
+  }, 0);
+
 /**
  * Reads one export. Every login gets an id of its own, made from everything in the file and the login's place in it.
  * So the same login in two exports is always two rows, and binning one can never bin the other. The file's name isn't
@@ -28,6 +46,7 @@ function decodeText(bytes: Uint8Array): string | null {
  */
 export async function parseVaultFile(input: NamedFileInput): Promise<ParseResult> {
   const result = await readVaultFile(input);
+  if (countAddresses(result.items) > MOST_ADDRESSES) return leftOut(input.name, TOO_MUCH);
   const fileKey = stableItemId([await fingerprintBytes(input.bytes)]);
   return { ...result, fileKey, items: result.items.map((item, i) => ({ ...item, id: `${fileKey}_${i}` })) };
 }
@@ -52,15 +71,10 @@ async function readVaultFile(input: NamedFileInput): Promise<ParseResult> {
 
     const text = decodeText(input.bytes);
     if (text === null) {
-      return {
-        source: "generic_csv",
-        sourceLabel: "File left out",
-        fileName: input.name,
-        items: [],
-        warnings: [
-          `"${input.name}" was left out. Some of its characters can't be read, so a password could have been changed without you knowing. Export it again, and don't open it in a spreadsheet.`,
-        ],
-      };
+      return leftOut(
+        input.name,
+        "Some of its characters can't be read, so a password could have been changed without you knowing. Export it again, and don't open it in a spreadsheet.",
+      );
     }
     const trimmed = text.trimStart();
 
@@ -72,7 +86,8 @@ async function readVaultFile(input: NamedFileInput): Promise<ParseResult> {
     }
 
     return parseCsvExport(text, input.name);
-  } catch {
+  } catch (problem) {
+    if (problem instanceof TooMuchInFile) return leftOut(input.name, TOO_MUCH);
     return {
       source: "generic_csv",
       sourceLabel: "Unreadable file",

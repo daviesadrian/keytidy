@@ -1,6 +1,7 @@
 import type { ParseResult, VaultItem } from "../types";
 import { extractEmailDomain, getCanonicalDomain } from "../utils/domain";
 import { stableItemId } from "../utils/hash";
+import { checkCount, readJson } from "../utils/limits";
 
 const MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024; // 64 MB cap protects against ZIP bombs
 
@@ -228,7 +229,7 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
 
   let parsedRaw: unknown;
   try {
-    parsedRaw = JSON.parse(jsonText);
+    parsedRaw = readJson(jsonText);
   } catch {
     return {
       source: "1password_1pux",
@@ -253,6 +254,7 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
   const accounts = Array.isArray(parsed.accounts) ? parsed.accounts : [];
   if (accounts.length === 0) warnings.push(`"${fileName}" doesn't have a 1Password account in it.`);
   const items: VaultItem[] = [];
+  let seen = 0;
   let skippedNonLogins = 0;
   let skippedArchived = 0;
   let loginsWithExtras = 0;
@@ -269,6 +271,8 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
       const vaultName = asStr(attrs?.name).trim() || "1Password";
       const rawItems = Array.isArray(vObj.items) ? vObj.items : [];
 
+      seen += rawItems.length;
+      checkCount(seen);
       for (const itemRaw of rawItems) {
         if (!itemRaw || typeof itemRaw !== "object") continue;
         const raw = itemRaw as Record<string, unknown>;
@@ -336,6 +340,7 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
           sourceLabel: "1Password",
           sourceFileName: fileName,
           title,
+          ...(name !== title ? { sourceTitle: name } : {}),
           url: primaryUrl,
           canonicalDomain,
           username,

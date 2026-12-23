@@ -1,4 +1,5 @@
 import { getDomain } from "tldts";
+import { addTo } from "./limits";
 
 export const PERSONAL_EMAIL_DOMAINS = new Set([
   "example.com", // reserved for examples, used by the demo
@@ -66,7 +67,7 @@ export function extractHost(rawUrl: string): string {
   if (!trimmed) return "";
   if (APP_ADDRESS.test(trimmed)) {
     // android://key@uk.co.shop.app becomes app.shop.co.uk, so it groups with the shop's website
-    const name = trimmed.replace(APP_ADDRESS, "").replace(/\/.*$/, "").split("@").pop() ?? "";
+    const name = trimmed.replace(APP_ADDRESS, "").split("/")[0]!.split("@").pop() ?? "";
     return name.split(".").filter(Boolean).reverse().join(".").toLowerCase();
   }
   const withProto = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
@@ -76,7 +77,7 @@ export function extractHost(rawUrl: string): string {
   } catch {
     const cleaned = trimmed
       .replace(/^[a-z]+:\/\//i, "")
-      .replace(/\/.*$/, "")
+      .split("/")[0]!
       .replace(/:\d+$/, "")
       .toLowerCase();
     return cleaned;
@@ -132,11 +133,18 @@ export function sameLoginHost(rawUrl: string): string {
   return name;
 }
 
+/** Takes these characters off the end. A pattern like /x+$/ crawls when there's a very long run of them in the middle. */
+export function withoutEnding(text: string, ending: RegExp): string {
+  let end = text.length;
+  while (end > 0 && ending.test(text[end - 1]!)) end--;
+  return text.slice(0, end);
+}
+
 export function extractEmailDomain(username: string): string {
   const cleaned = username.trim().toLowerCase();
   const at = cleaned.lastIndexOf("@");
   if (at <= 0 || at === cleaned.length - 1) return "";
-  const domain = cleaned.slice(at + 1).replace(/[>\s]+$/, "");
+  const domain = withoutEnding(cleaned.slice(at + 1), /[>\s]/);
   if (!domain.includes(".")) return "";
   return domain;
 }
@@ -203,6 +211,9 @@ export function normalizeUsername(username: string): string {
 export const shortAddress = (url: string): string =>
   url.replace(/^[a-z][a-z0-9+.-]*:\/\/(www\.)?/i, "").replace(/[?#].*$/s, "").replace(/\/$/, "");
 
+/** Keeps something very long from filling the screen. */
+export const clip = (text: string, most = 300): string => (text.length > most ? `${text.slice(0, most)}...` : text);
+
 const SECRET_NAME = /token|code|key|secret|reset|otp|pass|pwd|sig|auth|session|sid|ticket|hash|nonce|state|verif|confirm|invite/i;
 const looksSecret = (value: string) => value.length > 24 || (value.length >= 12 && /\d/.test(value));
 
@@ -217,7 +228,7 @@ export function addressEnding(url: string): string {
     if (SECRET_NAME.test(equals < 0 ? part : name) || value.split("/").some(looksSecret)) return `${name.length > 40 ? "" : name}(hidden)`;
     return part;
   });
-  return ending.length > 80 ? `${ending.slice(0, 80)}...` : ending;
+  return clip(ending, 80);
 }
 
 /**
@@ -228,7 +239,7 @@ export function differentEndings(items: { id: string; url: string; username: str
   const alike = new Map<string, typeof items>();
   for (const item of items) {
     const key = `${shortAddress(item.url).toLowerCase()} ${normalizeUsername(item.username)}`;
-    alike.set(key, [...(alike.get(key) ?? []), item]);
+    addTo(alike, key, item);
   }
   const endings = new Map<string, string>();
   for (const group of alike.values()) {

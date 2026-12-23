@@ -207,7 +207,7 @@ describe("1Password .1pux native ZIP parser & safe CLI export", () => {
         {
           vaults: [
             {
-              attrs: { name: "Personal" },
+              attrs: { name: "Mine'; $(id)" },
               items: [
                 {
                   uuid: "uuid-safe-1",
@@ -226,6 +226,12 @@ describe("1Password .1pux native ZIP parser & safe CLI export", () => {
                 },
                 {
                   uuid: "uuid-hostile'; $(rm -rf /)",
+                  categoryUuid: "001",
+                  overview: { title: "Bad ID", url: "https://bad.example" },
+                  details: {},
+                },
+                {
+                  uuid: "evil",
                   categoryUuid: "001",
                   overview: { title: "Evil's $(whoami) Site", url: "http://localhost:3000/login" },
                   details: {
@@ -246,12 +252,13 @@ describe("1Password .1pux native ZIP parser & safe CLI export", () => {
     const parsed = await parseVaultFile({ name: "my-vault.1pux", bytes: zipBytes });
 
     expect(parsed.source).toBe("1password_1pux");
-    expect(parsed.items.length).toBe(2);
+    expect(parsed.items.length).toBe(3);
     expect(parsed.items[0]!.hasTotp).toBe(true);
     expect(parsed.items[0]!.sourceItemId).toBe("uuid-safe-1");
 
     const decisions: Record<string, DecisionRecord> = {
       [parsed.items[1]!.id]: { action: "bin" },
+      [parsed.items[2]!.id]: { action: "bin" },
     };
 
     const cli = exportOnePasswordCliScript(parsed.items, decisions);
@@ -261,8 +268,11 @@ describe("1Password .1pux native ZIP parser & safe CLI export", () => {
     // Raw passwords must NEVER appear in CLI script
     expect(cli.script).not.toContain("do-not-leak-me");
     expect(cli.script).not.toContain("stripe-secret-999");
-    // Hostile UUID must be strictly single-quoted
-    expect(cli.script).toContain(shellQuote("uuid-hostile'; $(rm -rf /)"));
+    // A made up ID never gets in, and hostile names must be strictly single-quoted
+    expect(cli.script).not.toContain("uuid-hostile");
+    expect(cli.script).not.toContain("rm -rf");
+    expect(cli.script).toContain(`if_same 'evil' ${shellQuote("Evil's $(whoami) Site")} 'dev@test.local'`);
+    expect(cli.script).toContain(`--vault=${shellQuote("Mine'; $(id)")} --archive -- 'evil'`);
   });
 
   test("says so when a 1Password login holds more than a clean file can", async () => {
@@ -419,17 +429,23 @@ describe("security & data-preservation regressions", () => {
       id: "kt_op_1",
       title: "OnePassItem",
       source: "1password_1pux" as const,
-      sourceItemId: "--archive=false",
+      sourceItemId: "op1",
       vaultOrFolder: "Personal",
     };
+    const looksLikeAnOption = { ...onePassItem, id: "kt_op_2", sourceItemId: "--archive=false" };
     const decisions: Record<string, DecisionRecord> = {
       [chrome.items[0]!.id]: { action: "bin" },
       [onePassItem.id]: { action: "bin" },
+      [looksLikeAnOption.id]: { action: "bin" },
     };
-    const cli = exportOnePasswordCliScript([chrome.items[0]!, onePassItem], decisions);
+    const cli = exportOnePasswordCliScript([chrome.items[0]!, onePassItem, looksLikeAnOption], decisions);
     expect(cli.archiveCount).toBe(1);
-    expect(cli.leftOut).toEqual([expect.stringContaining("Left out 1 that did not come from a 1Password .1pux file.")]);
-    expect(cli.script).toContain("-- '--archive=false'");
+    expect(cli.leftOut).toEqual([
+      expect.stringContaining("Left out 1 that did not come from a 1Password .1pux file."),
+      expect.stringContaining("without a proper 1Password ID"),
+    ]);
+    expect(cli.script).toContain("-- 'op1'");
+    expect(cli.script).not.toContain("--archive=false");
     expect(cli.script).not.toContain("ChromeOnly");
   });
 

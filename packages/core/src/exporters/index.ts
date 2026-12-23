@@ -1,6 +1,8 @@
 import type { ClassifiedItem, ClosureDifficulty, DecisionRecord, VaultItem } from "../types";
-import { neededToArchive } from "../triage/safeBin";
+import { archiveChecker } from "../triage/safeBin";
+import { withoutEnding } from "../utils/domain";
 import { isSafeHttpUrl } from "../utils/hash";
+import { addTo } from "../utils/limits";
 
 function escapeCsvCell(value: string): string {
   const safe = value ?? "";
@@ -172,11 +174,16 @@ export function exportBitwardenJson(
   // Every folder stays, even two with the same name, because the logins inside point at its id
   const folders = new Map(existingFolders.map((f) => [f.id, { id: f.id, name: f.name }]));
 
+  const folderKey = (name: string) => name.trim().toLowerCase();
+  const idByName = new Map([...folders.values()].reverse().map((f) => [folderKey(f.name), f.id])); // the first of each name wins
+
   const ensureFolderId = (name: string): string => {
-    const key = name.trim().toLowerCase();
-    for (const f of folders.values()) if (f.name.trim().toLowerCase() === key) return f.id;
+    const key = folderKey(name);
+    const known = idByName.get(key);
+    if (known !== undefined) return known;
     const id = `kt-folder-${folders.size + 1}-${key.replace(/[^a-z0-9]+/g, "-")}`;
     folders.set(id, { id, name: name.trim() });
+    idByName.set(key, id);
     return id;
   };
 
@@ -246,6 +253,79 @@ function shellLabel(item: VaultItem): string {
   return shellQuote(sanitizeShellComment(who ? `${item.title} (${who})` : item.title));
 }
 
+/** Text exactly as 1Password holds it, with anything that could hide or reorder it on the screen written out as a code. */
+function shellExact(value: string): string {
+  const odd = /[\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
+  // eslint-disable-next-line no-control-regex
+  const oneLine = value.replace(/[\x00-\x1f]/g, " ");
+  if (oneLine.search(odd) < 0) return shellQuote(oneLine);
+  const asCode = (ch: string) => Array.from(new TextEncoder().encode(ch), (byte) => `\\${byte.toString(8)}`).join("");
+  return `$'${oneLine.replace(/[\\']/g, "\\$&").replace(odd, asCode)}'`;
+}
+
+/** What has to match before the script touches anything. The ID, the name and the username. */
+function whoItIs(item: VaultItem): string {
+  // eslint-disable-next-line no-control-regex
+  const username = withoutEnding(item.username.replace(/[\x00-\x1f]/g, " "), / /).replace(/^ +/, ""); // the script does the same
+  return [item.sourceItemId!, item.sourceTitle ?? item.title, username].map(shellExact).join(" ");
+}
+
+/**
+ * Turns the list from `op` into one line for each login, as its ID, name and username with tabs between. It reads the
+ * list a quote mark at a time, so nothing written inside a name can be taken for another login.
+ */
+const READ_LOGINS = String.raw`read_logins() {
+  LC_ALL=C awk '
+    function plain(s,    out, at, ch, code) {
+      while ((at = index(s, "\\")) > 0) {
+        out = out substr(s, 1, at - 1)
+        ch = substr(s, at + 1, 1)
+        code = tolower(substr(s, at + 2, 4))
+        s = substr(s, at + (ch == "u" ? 6 : 2))
+        if (ch != "u") out = out (index("bfnrt", ch) ? " " : ch)
+        else if (code == "003c") out = out "<"
+        else if (code == "003e") out = out ">"
+        else if (code == "0026") out = out "&"
+        else if (code == "2028") out = out "\342\200\250"
+        else if (code == "2029") out = out "\342\200\251"
+        else if (code ~ /^00[01]/) out = out " "
+        else out = out "\\u" code
+      }
+      return out s
+    }
+    BEGIN { RS = "\"" }
+    inside {
+      text = text $0
+      slashes = 0
+      while (slashes < length($0) && substr($0, length($0) - slashes, 1) == "\\") slashes++
+      if (slashes % 2) { text = text "\""; next }
+      inside = 0
+      if (!isvalue) key = text
+      else if (depth == 2) held[key] = plain(text)
+      next
+    }
+    {
+      isvalue = ($0 ~ /^[ \t\r\n]*:[ \t\r\n]*$/)
+      for (i = 1; i <= length($0); i++) {
+        ch = substr($0, i, 1)
+        if (ch == "{" || ch == "[") depth++
+        else if (ch == "}" || ch == "]") {
+          if (depth == 2) {
+            who = held["additional_information"]
+            gsub(/^ +| +$/, "", who)
+            if (who == "\342\200\224") who = ""
+            print held["id"] "\t" held["title"] "\t" who
+            held["id"] = held["title"] = held["additional_information"] = ""
+          }
+          depth--
+        }
+      }
+      inside = 1
+      text = ""
+    }
+  '
+}`;
+
 const contentsOf = (i: VaultItem) =>
   JSON.stringify([i.url, i._moreUrls, i.username, i._secretPassword, i._secretTotp, i._fullNotes, i._extras]);
 
@@ -262,6 +342,8 @@ function latestRow(rows: VaultItem[]): VaultItem | undefined {
  * - An item that's in two exports is still one item, so it's left alone if either row is being kept.
  * - When it's in two exports, only the newest counts as what 1Password holds now.
  * - Never archives a login when the only copy being kept is in another app or an older export, or has since gone.
+ * - Only touches an item if its ID, name and username still match what 1Password has, so a file that's been tampered
+ *   with can't show one login and change another.
  * - Checks 1Password is reachable and every vault exists before changing anything.
  * - Carries on past a login that fails, then lists each one that did.
  * - Uses `--flag=value` and `--` so a title can never be read as an option.
@@ -276,9 +358,10 @@ export function exportOnePasswordCliScript(
   const actionFor = (item: VaultItem) => decisions[item.id]?.action ?? "keep";
 
   const moves: { item: VaultItem; targetVault: string }[] = [];
-  /** `needs` is lists of ids. 1Password has to have at least one from each before this can go. */
-  const archives: { item: VaultItem; needs: string[][] }[] = [];
-  const left = { otherApp: 0, noId: 0, sameItemKept: 0, keptElsewhere: 0, noVault: 0, twoVaults: 0 };
+  /** `needs` is lists of logins. 1Password has to have at least one from each before this can go. */
+  const archives: { item: VaultItem; needs: VaultItem[][] }[] = [];
+  const left = { otherApp: 0, noId: 0, sameItemKept: 0, keptElsewhere: 0, tooMany: 0, noVault: 0, twoVaults: 0 };
+  let roomFor = 100_000; // logins to look up, so the script never gets too big to save
 
   // One entry for each item in 1Password, however many of the exports it's in
   const rowsById = new Map<string, VaultItem[]>();
@@ -287,11 +370,11 @@ export function exportOnePasswordCliScript(
   for (const item of items) {
     const is1Password = item.source === "1password_1pux" || isSample;
     const changes = ["move", "bin"].includes(actionFor(item));
-    const id = isSample ? item.id : item.sourceItemId;
+    const id = isSample ? item.id : /^\w+$/.exec(item.sourceItemId ?? "")?.[0];
     if (!(is1Password && id) && actionFor(item) !== "bin") keptElsewhere.push(item);
     if (!is1Password) left.otherApp += Number(changes);
     else if (!id) left.noId += Number(changes);
-    else rowsById.set(id, [...(rowsById.get(id) ?? []), item]);
+    else addTo(rowsById, id, item);
   }
 
   for (const rows of rowsById.values()) {
@@ -302,6 +385,7 @@ export function exportOnePasswordCliScript(
     keptElsewhere.push(...kept.filter((row) => !now || contentsOf(row) !== contentsOf(now)));
   }
 
+  const canArchive = archiveChecker(keptIn1Password, keptElsewhere);
   for (const rows of rowsById.values()) {
     const actions = new Set(rows.map(actionFor));
     if (!actions.has("move") && !actions.has("bin")) continue;
@@ -314,9 +398,11 @@ export function exportOnePasswordCliScript(
       else if (targets.length === 0) left.noVault++;
       else left.twoVaults++;
     } else {
-      const needs = isSample ? [] : rows.map((row) => neededToArchive(row, keptIn1Password, keptElsewhere));
-      if (needs.some((n) => n === null)) left.keptElsewhere++;
-      else archives.push({ item, needs: needs.flatMap((n) => n ?? []).map((any) => any.map((kept) => kept.sourceItemId!)) });
+      const answers = isSample ? [] : rows.map(canArchive);
+      const needs = answers.flatMap((answer) => (typeof answer === "string" ? [] : answer.needs));
+      if (answers.includes("kept elsewhere")) left.keptElsewhere++;
+      else if (answers.includes("too many to check") || (roomFor -= needs.flat().length) < 0) left.tooMany++;
+      else archives.push({ item, needs });
     }
   }
 
@@ -325,9 +411,11 @@ export function exportOnePasswordCliScript(
     left.sameItemKept > 0 && `Left ${left.sameItemKept} alone, because you are keeping the same 1Password item from another export.`,
     left.keptElsewhere > 0 &&
       `Left ${left.keptElsewhere} in 1Password, because the copy you are keeping is in another app or an older export, and 1Password has no exact match for it now. Add that one to 1Password first, then archive the old one there.`,
+    left.tooMany > 0 &&
+      `Left ${left.tooMany} in 1Password, because you are keeping too many logins for the same website to check them all. Archive those yourself.`,
     left.noVault > 0 && `Left out ${left.noVault} marked Move with no vault name.`,
     left.twoVaults > 0 && `Left out ${left.twoVaults} marked Move to two different vaults.`,
-    left.noId > 0 && `Left out ${left.noId} that 1Password gave no ID for.`,
+    left.noId > 0 && `Left out ${left.noId} without a proper 1Password ID.`,
   ].filter((line): line is string => Boolean(line));
 
   const vaults = [...new Set(moves.map((m) => m.targetVault))];
@@ -348,6 +436,7 @@ export function exportOnePasswordCliScript(
     "fi",
     "WORKED=0",
     "FAILED=0",
+    "LEFT=0",
     'FAILED_LIST=""',
     "MISSING=0",
     "",
@@ -369,13 +458,30 @@ export function exportOnePasswordCliScript(
     "  fi",
     "}",
     "",
-    "# is_there <id...>  Whether 1Password still has at least one of these",
+    READ_LOGINS,
+    "",
+    "# is_there <id> <name> <username>...  Whether 1Password still has at least one of these, all three the same.",
+    "# If 1Password doesn't list a username, the ID and name have to do.",
     "is_there() {",
-    "  local id",
-    '  for id in "$@"; do',
-    '    [[ "$LIVE_ITEMS" == *"\\"${id}\\""* ]] && return 0',
+    "  local start",
+    '  while [[ "$#" -ge 3 ]]; do',
+    "    start=$'\\n'\"$1\"$'\\t'\"$2\"$'\\t'",
+    "    [[ \"$LIVE_LOGINS\" == *\"$start$3\"$'\\n'* || \"$LIVE_LOGINS\" == *\"$start\"$'\\n'* ]] && return 0",
+    "    shift 3",
     "  done",
     "  return 1",
+    "}",
+    "",
+    "# if_same <id> <name> <username> <what it is> <command...>  Only when that ID is still that login",
+    "if_same() {",
+    '  local id="$1" name="$2" username="$3"',
+    "  shift 3",
+    '  if is_there "$id" "$name" "$username"; then',
+    '    run_cmd "$@"',
+    "  else",
+    "    LEFT=$((LEFT + 1))",
+    "    printf 'Left alone, because 1Password has no login with that ID, name and username now: %s\\n' \"$1\"",
+    "  fi",
     "}",
     "",
     "need_vault() {",
@@ -389,11 +495,12 @@ export function exportOnePasswordCliScript(
     '  echo "1Password\'s command line tool (op) is not installed. See https://developer.1password.com/docs/cli/"',
     "  exit 1",
     "fi",
-    'LIVE_ITEMS=""',
-    'if ! op vault list </dev/null >/dev/null || ! LIVE_ITEMS="$(op item list --format=json </dev/null)"; then',
+    'LIVE_LOGINS=""',
+    'if ! op vault list </dev/null >/dev/null || ! LIVE_LOGINS="$(op item list --categories=Login --format=json </dev/null | read_logins)"; then',
     '  echo "Could not open 1Password. Sign in to op first, then run this again. Nothing has been changed."',
     "  exit 1",
     "fi",
+    "LIVE_LOGINS=$'\\n'\"$LIVE_LOGINS\"$'\\n'",
     ...vaults.map((v) => `need_vault ${shellQuote(v)}`),
     'if [[ "$APPLY" -eq 1 && "$MISSING" -eq 1 ]]; then',
     '  echo "Nothing has been changed."',
@@ -412,11 +519,14 @@ export function exportOnePasswordCliScript(
     "",
   );
 
+  // The sample was never in 1Password, so there's nothing to check it against, and its script can't be applied
+  const ifSame = (item: VaultItem) => (isSample ? "run_cmd" : `if_same ${whoItIs(item)}`);
+
   if (moves.length > 0) {
     lines.push("# Moves to another vault");
     for (const { item, targetVault } of moves) {
       lines.push(
-        `run_cmd ${shellLabel(item)} op item move --current-vault=${shellQuote(item.vaultOrFolder)} --destination-vault=${shellQuote(targetVault)} -- ${shellQuote(item.sourceItemId ?? item.title)}`,
+        `${ifSame(item)} ${shellLabel(item)} op item move --current-vault=${shellQuote(item.vaultOrFolder)} --destination-vault=${shellQuote(targetVault)} -- ${shellQuote(item.sourceItemId ?? item.title)}`,
       );
     }
     lines.push("");
@@ -425,14 +535,15 @@ export function exportOnePasswordCliScript(
   if (archives.length > 0) {
     lines.push("# To 1Password's Archive (restore any time)");
     for (const { item, needs } of archives) {
-      const archive = `run_cmd ${shellLabel(item)} op item delete --vault=${shellQuote(item.vaultOrFolder)} --archive -- ${shellQuote(item.sourceItemId ?? item.title)}`;
+      const archive = `${ifSame(item)} ${shellLabel(item)} op item delete --vault=${shellQuote(item.vaultOrFolder)} --archive -- ${shellQuote(item.sourceItemId ?? item.title)}`;
       if (needs.length === 0) lines.push(archive);
       else {
         lines.push(
-          `if ${needs.map((ids) => `is_there ${ids.map(shellQuote).join(" ")}`).join(" && ")}; then`,
+          `if ${needs.map((any) => `is_there ${any.map(whoItIs).join(" ")}`).join(" && ")}; then`,
           `  ${archive}`,
           "else",
-          `  printf 'Left alone, because a login you are keeping is no longer in 1Password: %s\\n' ${shellLabel(item)}`,
+          "  LEFT=$((LEFT + 1))",
+          `  printf 'Left alone, because a login you are keeping is no longer in 1Password, or has a new name or username there: %s\\n' ${shellLabel(item)}`,
           "fi",
         );
       }
@@ -442,11 +553,11 @@ export function exportOnePasswordCliScript(
 
   lines.push(
     'if [[ "$APPLY" -eq 1 ]]; then',
-    '  echo "Worked: $WORKED. Failed: $FAILED."',
+    '  echo "Worked: $WORKED. Failed: $FAILED. Left alone: $LEFT."',
     '  if [[ "$FAILED" -gt 0 ]]; then',
     '    echo "Check these in 1Password yourself:"',
     "    printf '%s' \"$FAILED_LIST\"",
-    '    echo "If you run this again, the ones that worked will show as failed, because they have already moved."',
+    '    echo "If you run this again, the ones that worked will show as left alone, because they have already moved."',
     "    exit 1",
     "  fi",
     "fi",

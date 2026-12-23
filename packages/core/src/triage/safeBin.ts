@@ -1,7 +1,23 @@
 import type { ClassificationResult, ClassifiedItem, DecisionRecord, DuplicateGroup, VaultItem } from "../types";
-import { getCanonicalDomain, normalizeUsername, sameLoginHost } from "../utils/domain";
+import { getCanonicalDomain, normalizeUsername, sameLoginHost, withoutEnding } from "../utils/domain";
+import { addTo } from "../utils/limits";
 
 type Decisions = Record<string, DecisionRecord>;
+
+/** The most logins one copy is ever checked against. Past that Keytidy can't be sure, so the copy stays. */
+const MOST_COMPARED = 50;
+/** Looking for one note inside another gets slow when they're huge, so past this length they have to be the same. */
+const LONG_NOTE = 10_000;
+
+/** Works something out once for each login, because it's needed again every time two are compared. */
+function once<T>(work: (item: VaultItem) => T): (item: VaultItem) => T {
+  const done = new WeakMap<VaultItem, { answer: T }>();
+  return (item) => {
+    const known = done.get(item) ?? { answer: work(item) };
+    done.set(item, known);
+    return known.answer;
+  };
+}
 
 /** Parts of a Bitwarden item that describe the record, and would never be missed. */
 const BOOKKEEPING = new Set([
@@ -32,7 +48,7 @@ function addFacts(into: Set<string>, holder: Record<string, unknown>, skip: Set<
 }
 
 /** Everything a login holds beyond its name, address, username, password, notes and 2FA code. */
-function factsIn(item: VaultItem): Set<string> {
+const factsIn = once((item): Set<string> => {
   const facts = new Set<string>();
   const raw = item._rawBitwardenItem;
   if (!raw) return facts;
@@ -40,7 +56,7 @@ function factsIn(item: VaultItem): Set<string> {
   addFacts(facts, rest, BOOKKEEPING);
   if (login && typeof login === "object") addFacts(facts, login as Record<string, unknown>, COMPARED);
   return facts;
-}
+});
 
 /** Page names that say nothing about whose login it is. Amazon's sign in page is at /ap/signin, for example. */
 const PLAIN_PAGE =
@@ -65,7 +81,7 @@ function pageOf(rawUrl: string): string {
   const plain =
     [...parsed.pathname.split("/"), ...hash.split("/")].every((part) => part === "" || PLAIN_PAGE.test(part)) &&
     [...parsed.searchParams.keys()].every((key) => RETURN_KEY.test(key));
-  return plain ? "" : `${parsed.pathname.replace(/\/+$/, "")}${parsed.search}${parsed.hash}`;
+  return plain ? "" : `${withoutEnding(parsed.pathname, /\//)}${parsed.search}${parsed.hash}`;
 }
 
 /** The addresses a clean file would hold for this login. */
@@ -76,16 +92,21 @@ function addressesIn(item: VaultItem): string[] {
 }
 
 /** Everywhere a login is used. */
-const placesIn = (item: VaultItem) => addressesIn(item).map((u) => ({ host: sameLoginHost(u), page: pageOf(u) }));
+const placesIn = once((item) => addressesIn(item).map((u) => ({ host: sameLoginHost(u), page: pageOf(u) })));
 
-const hostsIn = (item: VaultItem) => new Set(placesIn(item).map((p) => p.host));
+const hostsIn = once((item) => new Set(placesIn(item).map((p) => p.host)));
+
+/** The same places as labels, with one for the whole website as well as one for the page. */
+const placeLabel = (host: string, page: string) => JSON.stringify([host, page]);
+const placeLabels = once((item) => new Set(placesIn(item).flatMap((p) => [placeLabel(p.host, ""), placeLabel(p.host, p.page)])));
 
 const notesIn = (item: VaultItem) => (item._fullNotes ?? item.notesPreview).trim();
 
 /** Whole lines only, because "PIN 1234" isn't in a note that says "PIN 123456". */
-function noteHolds(kept: string, copy: string): boolean {
-  const lines = (note: string) => `\n${note.split("\n").map((line) => line.trim()).join("\n")}\n`;
-  return copy === "" || lines(kept).includes(lines(copy));
+const wholeLines = once((item) => `\n${notesIn(item).split("\n").map((line) => line.trim()).join("\n")}\n`);
+function noteHolds(kept: VaultItem, copy: VaultItem): boolean {
+  if (notesIn(copy) === "" || wholeLines(copy) === wholeLines(kept)) return true;
+  return wholeLines(kept).length <= LONG_NOTE && wholeLines(kept).includes(wholeLines(copy));
 }
 
 /**
@@ -98,64 +119,132 @@ export function copyAddsNothing(copy: VaultItem, kept: VaultItem): boolean {
   if (!copy._secretPassword || copy._secretPassword !== kept._secretPassword) return false;
   if (copy.hasTotp && (!kept.hasTotp || copy._secretTotp !== kept._secretTotp)) return false;
   if (copy._extras?.length) return false;
-  if (!noteHolds(notesIn(kept), notesIn(copy))) return false;
+  if (!noteHolds(kept, copy)) return false;
 
-  const keptPlaces = placesIn(kept);
+  const keptPlaces = placeLabels(kept);
   const copyPlaces = placesIn(copy);
-  const covered = (p: { host: string; page: string }) =>
-    keptPlaces.some((k) => k.host === p.host && (p.page === "" || k.page === p.page));
-  if (copyPlaces.length === 0 || !copyPlaces.every(covered)) return false;
+  if (copyPlaces.length === 0 || !copyPlaces.every((p) => keptPlaces.has(placeLabel(p.host, p.page)))) return false;
 
   const keptFacts = factsIn(kept);
   return [...factsIn(copy)].every((f) => keptFacts.has(f));
 }
 
-const noteLines = (item: VaultItem) => notesIn(item).split("\n").map((line) => line.trim()).filter(Boolean);
+/** Logins being kept, filed by username, password and place, so a copy is only compared with ones that could match it. */
+class Keepers {
+  private readonly filed = new Map<string, VaultItem[]>();
+
+  constructor(items: VaultItem[] = []) {
+    items.forEach((item) => this.add(item));
+  }
+
+  private at(item: VaultItem, host: string): string {
+    return JSON.stringify([normalizeUsername(item.username), item._secretPassword ?? "", host]);
+  }
+
+  add(item: VaultItem): void {
+    for (const host of hostsIn(item)) addTo(this.filed, this.at(item, host), item);
+  }
+
+  /** The ones that have everything this copy has. */
+  covering(copy: VaultItem): VaultItem[] {
+    const [first] = placesIn(copy);
+    const alike = first ? (this.filed.get(this.at(copy, first.host)) ?? []) : [];
+    return alike.slice(0, MOST_COMPARED).filter((kept) => copyAddsNothing(copy, kept));
+  }
+
+  /** The ones with the same username and password, in at least one of the same places. */
+  signingInAs(item: VaultItem): VaultItem[] {
+    if (!item._secretPassword) return [];
+    const hosts = [...hostsIn(item)].slice(0, MOST_COMPARED);
+    const found = hosts.flatMap((host) => (this.filed.get(this.at(item, host)) ?? []).slice(0, MOST_COMPARED));
+    return [...new Set(found)].slice(0, MOST_COMPARED);
+  }
+}
+
+const noteLines = once((item) => new Set(notesIn(item).split("\n").map((line) => line.trim()).filter(Boolean)));
+
+/** The part of a 2FA code that matters. Some apps save it on its own, and others put it in a longer address. */
+const codeIn = once((item) => {
+  const saved = item._secretTotp ?? "";
+  const secret = /[?&]secret=([^&#]*)/i.exec(saved)?.[1] ?? saved;
+  return secret.replace(/%3d|%20|[\s=-]/gi, "").toUpperCase();
+});
 
 /** Whether `other` also has the 2FA code and notes that `binned` and `kept` share, so archiving `binned` loses neither. */
 function holdsWhatTheyShare(other: VaultItem, binned: VaultItem, kept: VaultItem): boolean {
-  if (binned.hasTotp && binned._secretTotp === kept._secretTotp && other._secretTotp !== kept._secretTotp) return false;
-  const [keptLines, otherLines] = [new Set(noteLines(kept)), new Set(noteLines(other))];
-  if (noteLines(binned).some((line) => keptLines.has(line) && !otherLines.has(line))) return false;
+  if (binned.hasTotp && codeIn(binned) === codeIn(kept) && codeIn(other) !== codeIn(kept)) return false;
+  if ([...noteLines(binned)].some((line) => noteLines(kept).has(line) && !noteLines(other).has(line))) return false;
   return !(binned._extras?.length && kept._extras?.length); // what's in these isn't read, so there's no telling
 }
 
-/** Same username and password, in at least one of the same places. */
-function sameSignIn(a: VaultItem, b: VaultItem): boolean {
-  if (!a._secretPassword || a._secretPassword !== b._secretPassword) return false;
-  if (normalizeUsername(a.username) !== normalizeUsername(b.username)) return false;
-  const hosts = hostsIn(b);
-  return [...hostsIn(a)].some((h) => hosts.has(h));
-}
-
-/** Whether two logins could be for the same account. When there isn't enough to go on, it says yes. */
-function couldBeSameAccount(a: VaultItem, b: VaultItem): boolean {
-  const samePassword = Boolean(a._secretPassword) && a._secretPassword === b._secretPassword;
-  const [userA, userB] = [normalizeUsername(a.username), normalizeUsername(b.username)];
-  const sitesOf = (item: VaultItem) => new Set([...addressesIn(item), ...(item._moreUrls ?? [])].map(getCanonicalDomain).filter(Boolean));
-  const [sitesA, sitesB] = [sitesOf(a), sitesOf(b)];
-  if (sitesA.size === 0 || sitesB.size === 0) return samePassword && userA === userB;
-  return [...sitesA].some((s) => sitesB.has(s)) && (samePassword || userA === userB || !userA || !userB);
-}
+const sitesIn = once((item) => new Set([...addressesIn(item), ...(item._moreUrls ?? [])].map(getCanonicalDomain).filter(Boolean)));
 
 /**
- * Decides whether a binned login can be archived inside 1Password, where the clean files don't reach. Each list it gives
- * back is logins that 1Password still needs at least one of when the script runs. It gives back null when archiving
- * would leave the person's only good copy somewhere else, which means another app or an older export.
+ * Finds logins that could be for the same account. That's the same website, with the same username or password or no
+ * username at all. If either has no website, it takes the same username and password.
  */
-export function neededToArchive(binned: VaultItem, keptIn1Password: VaultItem[], keptElsewhere: VaultItem[]): VaultItem[][] | null {
-  const covering = keptIn1Password.filter((kept) => copyAddsNothing(binned, kept));
-  if (covering.length > 0) return [covering];
+class Accounts {
+  private readonly filed = new Map<string, VaultItem[]>();
 
-  const needed = keptIn1Password.filter((kept) => couldBeSameAccount(binned, kept)).map((kept) => [kept]);
-  for (const kept of keptElsewhere) {
-    if (!couldBeSameAccount(binned, kept)) continue;
-    // Fine if this one has a newer password, say, and 1Password has that too
-    const alsoIn1Password = keptIn1Password.filter((other) => sameSignIn(other, kept) && holdsWhatTheyShare(other, binned, kept));
-    if (binned._secretPassword === kept._secretPassword || alsoIn1Password.length === 0) return null;
-    needed.push(alsoIn1Password);
+  constructor(items: VaultItem[]) {
+    for (const item of items) {
+      const [user, password] = [normalizeUsername(item.username), item._secretPassword ?? ""];
+      for (const site of sitesIn(item)) {
+        this.file(item, "website", site);
+        this.file(item, "username", site, user);
+        this.file(item, "password", site, password);
+      }
+      this.file(item, "any website", user, password);
+      if (sitesIn(item).size === 0) this.file(item, "no website", user, password);
+    }
   }
-  return needed;
+
+  private file(item: VaultItem, ...label: string[]): void {
+    addTo(this.filed, JSON.stringify(label), item);
+  }
+
+  /** Gives up when there are too many to check. */
+  like(item: VaultItem): VaultItem[] | null {
+    const [user, password] = [normalizeUsername(item.username), item._secretPassword ?? ""];
+    const labels = [...sitesIn(item)].flatMap((site) =>
+      user === "" ? [["website", site]] : [["username", site, user], ["username", site, ""], ...(password ? [["password", site, password]] : [])],
+    );
+    if (password) labels.push([labels.length === 0 ? "any website" : "no website", user, password]);
+    const found = new Set<VaultItem>();
+    for (const label of labels) {
+      for (const match of this.filed.get(JSON.stringify(label)) ?? []) if (found.add(match).size > MOST_COMPARED) return null;
+    }
+    return [...found];
+  }
+}
+
+/** `needs` is lists of logins, and 1Password has to have at least one from each. The other two are why it can't go. */
+export type ArchiveAnswer = { needs: VaultItem[][] } | "kept elsewhere" | "too many to check";
+
+/**
+ * Decides whether a binned login can be archived inside 1Password, where the clean files don't reach. It says no when
+ * that would leave the person's only good copy somewhere else, which means another app or an older export.
+ */
+export function archiveChecker(keptIn1Password: VaultItem[], keptElsewhere: VaultItem[]): (binned: VaultItem) => ArchiveAnswer {
+  const inside = new Keepers(keptIn1Password);
+  const [accountsInside, accountsElsewhere] = [new Accounts(keptIn1Password), new Accounts(keptElsewhere)];
+
+  return (binned) => {
+    const covering = inside.covering(binned);
+    if (covering.length > 0) return { needs: [covering] };
+
+    const [here, elsewhere] = [accountsInside.like(binned), accountsElsewhere.like(binned)];
+    if (!here || !elsewhere) return "too many to check";
+    if (elsewhere.some((kept) => kept._secretPassword === binned._secretPassword)) return "kept elsewhere";
+    const needs = here.map((kept) => [kept]);
+    for (const kept of elsewhere) {
+      // Fine if this one has a newer password, say, and 1Password has that too
+      const alsoIn1Password = inside.signingInAs(kept).filter((other) => holdsWhatTheyShare(other, binned, kept));
+      if (alsoIn1Password.length === 0) return "kept elsewhere";
+      needs.push(alsoIn1Password);
+    }
+    return { needs };
+  };
 }
 
 /** What a login holds that people would want to know about before binning it. */
@@ -217,7 +306,13 @@ const actionOf = (ci: ClassifiedItem, decisions: Decisions) => decisions[ci.item
 export function planCopyBins(groups: DuplicateGroup[], decisions: Decisions): BinPlan {
   const plan: BinPlan = { bins: [], heldBack: 0 };
   for (const group of groups) {
-    const staying = group.items.filter((ci) => actionOf(ci, decisions) === "move").map((ci) => ci.item);
+    const staying = new Keepers();
+    const passwords = new Set<string | undefined>();
+    const stays = (item: VaultItem) => {
+      staying.add(item);
+      passwords.add(item._secretPassword);
+    };
+    for (const ci of group.items) if (actionOf(ci, decisions) === "move") stays(ci.item);
     const undecided = group.items
       .filter((ci) => actionOf(ci, decisions) === "keep")
       .map((ci) => ci.item)
@@ -230,12 +325,12 @@ export function planCopyBins(groups: DuplicateGroup[], decisions: Decisions): Bi
           (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""),
       );
     for (const item of undecided) {
-      if (staying.some((kept) => copyAddsNothing(item, kept))) {
+      if (staying.covering(item).length > 0) {
         plan.bins.push(item.id);
         continue;
       }
-      if (item._secretPassword && staying.some((kept) => kept._secretPassword === item._secretPassword)) plan.heldBack++;
-      staying.push(item);
+      if (item._secretPassword && passwords.has(item._secretPassword)) plan.heldBack++;
+      stays(item);
     }
   }
   return plan;
@@ -244,16 +339,15 @@ export function planCopyBins(groups: DuplicateGroup[], decisions: Decisions): Bi
 /** In the junk pile, only true copies of a login kept elsewhere can go in one tap. */
 export function planJunkBins(result: ClassificationResult, decisions: Decisions): BinPlan {
   const plan: BinPlan = { bins: [], heldBack: 0 };
-  const signIn = (item: VaultItem) => `${normalizeUsername(item.username)}\u001f${item._secretPassword ?? ""}`;
-  const keepers = new Map<string, VaultItem[]>();
+  const keepers = new Keepers();
   for (const ci of result.items) {
     if (ci.junkReasons.length > 0 || !["keep", "move"].includes(actionOf(ci, decisions))) continue;
-    keepers.set(signIn(ci.item), [...(keepers.get(signIn(ci.item)) ?? []), ci.item]);
+    keepers.add(ci.item);
   }
   for (const ci of result.byTab.junk_urls) {
     if (actionOf(ci, decisions) !== "keep") continue;
     const { item } = ci;
-    if (keepers.get(signIn(item))?.some((kept) => copyAddsNothing(item, kept))) plan.bins.push(item.id);
+    if (keepers.covering(item).length > 0) plan.bins.push(item.id);
     else plan.heldBack++;
   }
   return plan;

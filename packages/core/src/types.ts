@@ -31,6 +31,8 @@ export interface VaultItem {
   sourceLabel: string;
   sourceFileName: string;
   title: string;
+  /** The name exactly as 1Password has it, when that isn't what's shown as the title. */
+  sourceTitle?: string;
   url: string;
   canonicalDomain: string;
   username: string;

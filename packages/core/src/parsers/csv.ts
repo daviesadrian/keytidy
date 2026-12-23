@@ -1,6 +1,7 @@
 import type { ImportSource, ParseResult, VaultItem } from "../types";
-import { extractEmailDomain, getCanonicalDomain } from "../utils/domain";
+import { clip, extractEmailDomain, getCanonicalDomain } from "../utils/domain";
 import { stableItemId } from "../utils/hash";
+import { checkCount, MOST_COLUMNS, MOST_LOGINS } from "../utils/limits";
 
 /**
  * Pure RFC-4180 CSV parser handling UTF-8 BOM, CRLF/LF line endings,
@@ -20,7 +21,10 @@ function readRows(rawText: string, separator: string): { rows: string[][]; broke
   let field = "";
   let inQuotes = false;
   let brokenQuote = false;
-  const isFilled = (cells: string[]) => cells.some((cell) => cell.trim() !== "");
+  const addRow = (cells: string[]) => {
+    if (cells.some((cell) => cell.trim() !== "")) rows.push(cells);
+    checkCount(rows.length, MOST_LOGINS + 1);
+  };
 
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
@@ -46,12 +50,12 @@ function readRows(rawText: string, separator: string): { rows: string[][]; broke
       } else if (ch === "\r") {
         if (text[i + 1] === "\n") i++;
         row.push(field);
-        if (isFilled(row)) rows.push(row);
+        addRow(row);
         row = [];
         field = "";
       } else if (ch === "\n") {
         row.push(field);
-        if (isFilled(row)) rows.push(row);
+        addRow(row);
         row = [];
         field = "";
       } else {
@@ -61,7 +65,7 @@ function readRows(rawText: string, separator: string): { rows: string[][]; broke
   }
 
   row.push(field);
-  if (isFilled(row)) rows.push(row);
+  addRow(row);
   return { rows, brokenQuote: brokenQuote || inQuotes };
 }
 
@@ -108,6 +112,18 @@ function cellsUnder(headers: string[], row: string[], names: string[]): { at: nu
   return names.flatMap((name) =>
     headers.flatMap((h, at) => (h === name && (row[at] ?? "").trim() !== "" ? [{ at, value: row[at]! }] : [])),
   );
+}
+
+/** Splits a cell with several addresses in it. A comma or space only counts when another address starts after it. */
+export function splitAddresses(cell: string): string[] {
+  const found = [""];
+  const parts = cell.split(/([\s,]+)/); // a word, then a gap, then a word
+  for (let i = 0; i < parts.length; i += 2) {
+    const word = parts[i]!;
+    if (i > 0 && /^[a-z][a-z0-9+.-]*:\/\//i.test(word)) found.push(word);
+    else found[found.length - 1] += (parts[i - 1] ?? "") + word;
+  }
+  return found;
 }
 
 /** Reads Proton's list of addresses, or gives up if it isn't one. */
@@ -166,6 +182,7 @@ export function parseCsvExport(rawText: string, fileName: string): ParseResult {
       "Keytidy couldn't find a column headed password in it. If your password app is in another language, switch it to English and export again.",
     );
   }
+  checkCount(rows[0]!.length, MOST_COLUMNS);
   const headers = rows[0]!.map((h) => h.trim().toLowerCase());
   if (brokenQuote || rows.slice(1).some((row) => hasSwallowedRow(headers, row, separator))) {
     return refuse("A quote mark in it is in the wrong place, so some logins could have been lost or changed. Export it again, and don't open it in a spreadsheet.");
@@ -215,7 +232,7 @@ export function parseCsvExport(rawText: string, fileName: string): ParseResult {
     const listed = listAt !== -1 && row[listAt]!.trim() ? readUrlList(row[listAt]!) : [];
     if (listed === null) lost.add(listAt);
     // Some apps put every address in one cell. The first is the main one.
-    const [url = "", ...moreUrls] = new Set([...urls.flatMap((u) => u.split(/[\s,]+(?=[a-z][a-z0-9+.-]*:\/\/)/i)), ...(listed ?? [])]);
+    const [url = "", ...moreUrls] = new Set([...urls.flatMap(splitAddresses), ...(listed ?? [])]);
 
     const email = first(EMAIL_COLUMNS);
     const usernames = cellsUnder(headers, row, USERNAME_COLUMNS).map((c) => c.value);
@@ -270,7 +287,7 @@ export function parseCsvExport(rawText: string, fileName: string): ParseResult {
     );
   }
   if (unread.size > 0) {
-    warnings.push(`"${fileName}" has columns that won't be carried over: ${[...unread].join(", ")}.`);
+    warnings.push(`"${fileName}" has columns that won't be carried over: ${clip([...unread].map((name) => clip(name, 60)).join(", "))}.`);
   }
   if (headers.includes("login_uri")) {
     warnings.push("Tip: Bitwarden's .json export carries over more than its CSV, such as cards, passkeys and extra fields.");

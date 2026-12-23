@@ -1,6 +1,7 @@
 import type { ParseResult, VaultItem } from "../types";
 import { extractEmailDomain, getCanonicalDomain } from "../utils/domain";
 import { stableItemId } from "../utils/hash";
+import { checkCount, readJson } from "../utils/limits";
 
 interface BitwardenFolder {
   id: string;
@@ -41,7 +42,7 @@ export function parseBitwardenJson(rawText: string, fileName: string): ParseResu
   const warnings: string[] = [];
   let parsedRaw: unknown;
   try {
-    parsedRaw = JSON.parse(rawText);
+    parsedRaw = readJson(rawText);
   } catch {
     return {
       source: "bitwarden_json",
@@ -75,6 +76,7 @@ export function parseBitwardenJson(rawText: string, fileName: string): ParseResu
     };
   }
 
+  for (const list of [parsed.items, parsed.folders, parsed.collections]) if (Array.isArray(list)) checkCount(list.length);
   if (!Array.isArray(parsed.items) || !parsed.items.every(isBitwardenItem)) {
     return {
       source: "bitwarden_json",

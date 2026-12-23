@@ -63,11 +63,12 @@ export async function classifyVaultItems(
   if (new Set(rawItems.map((i) => i.id)).size !== rawItems.length) throw new Error("Two logins have the same id");
 
   // 1. Compute in-memory SHA-256 fingerprints so raw passwords never leak into UI/state
-  const fingerprints = new Map<string, string | undefined>();
+  // All at once, because Safari takes seconds to do thousands one after another
+  const inOrder = await Promise.all(rawItems.map((item) => fingerprintPassword(item._secretPassword)));
+  const fingerprints = new Map(rawItems.map((item, i) => [item.id, inOrder[i]]));
   const fpToDomains = new Map<string, Set<string>>();
   for (const item of rawItems) {
-    const fp = await fingerprintPassword(item._secretPassword);
-    fingerprints.set(item.id, fp);
+    const fp = fingerprints.get(item.id);
     if (fp && item.canonicalDomain) {
       const domains = fpToDomains.get(fp) ?? new Set<string>();
       domains.add(item.canonicalDomain);

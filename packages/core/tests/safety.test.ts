@@ -570,16 +570,40 @@ describe("the 1Password script, run for real against a stand-in", () => {
     lost: { action: "move", targetVault: " " },
   };
 
-  function run(args: string[], vaults: string, plan = exportOnePasswordCliScript(items, decisions).script, live: string[] = []) {
+  /** What the real tool says about each login. */
+  interface Live {
+    id: string;
+    title: string;
+    category?: string;
+    additional_information?: string;
+    [more: string]: unknown;
+  }
+  const shop = (id: string): Live => ({ id, title: "Shop", additional_information: "sam" });
+  /** The list the way 1Password's tool writes it, which is spread over lines with a few characters as codes. */
+  const listed = (live: (string | Live)[], indent?: number) =>
+    JSON.stringify(
+      live.map((one) => ({ version: 1, vault: { id: "v", name: "Personal" }, category: "LOGIN", ...(typeof one === "string" ? { ...shop(one), title: one } : one) })),
+      null,
+      indent,
+    ).replace(/[<>&\u2028\u2029]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+  function run(
+    args: string[],
+    vaults: string,
+    plan = exportOnePasswordCliScript(items, decisions).script,
+    live: (string | Live)[] = items.map((i) => ({ ...shop(i.sourceItemId!), title: i.title })),
+    indent: number | undefined = 2,
+  ) {
     const dir = mkdtempSync(join(tmpdir(), "keytidy-"));
     try {
       writeFileSync(
         join(dir, "op"),
         `#!/bin/bash\necho "$*" >> "${dir}/calls"\n[[ "$1 $2" == "vault list" ]] && exit ${vaults === "locked" ? 1 : 0}\n` +
-          `[[ "$1 $2" == "item list" ]] && { echo '${JSON.stringify(live.map((id) => ({ id, title: "x" })))}'; exit; }\n` +
+          `[[ "$*" == "item list --categories=Login --format=json" ]] && { cat "${dir}/live"; exit ${vaults === "cut off" ? 1 : 0}; }\n` +
           `[[ "$1 $2" == "vault get" ]] && { [[ "$4" == "${vaults}" ]]; exit; }\n[[ "\${@: -1}" != "bad" ]]\n`,
       );
       chmodSync(join(dir, "op"), 0o755);
+      writeFileSync(join(dir, "live"), listed(live.filter((one) => typeof one === "string" || (one.category ?? "LOGIN") === "LOGIN"), indent));
       writeFileSync(join(dir, "plan.sh"), plan);
       const done = Bun.spawnSync(["/bin/bash", "plan.sh", ...args], { cwd: dir, env: { PATH: `${dir}:/usr/bin:/bin` } });
       const calls = new TextDecoder().decode(Bun.spawnSync(["cat", join(dir, "calls")]).stdout);
@@ -602,10 +626,10 @@ describe("the 1Password script, run for real against a stand-in", () => {
     const plan = exportOnePasswordCliScript(both, binned);
     expect(plan.archiveCount).toBe(0);
     expect(plan.leftOut).toEqual([expect.stringContaining("keeping the same 1Password item")]);
-    expect(changes(run(["--apply"], "", plan.script, ["u1", "u2"]).calls)).toEqual([]);
+    expect(changes(run(["--apply"], "", plan.script, [shop("u1"), shop("u2")]).calls)).toEqual([]);
 
     const binBoth = exportOnePasswordCliScript(both, { [both[0]!.id]: { action: "bin" }, [both[1]!.id]: { action: "bin" } });
-    expect(changes(run(["--apply"], "", binBoth.script, ["u1", "u2"]).calls)).toHaveLength(1);
+    expect(changes(run(["--apply"], "", binBoth.script, [shop("u1"), shop("u2")]).calls)).toHaveLength(1);
     const moveOne = exportOnePasswordCliScript(both, { [both[0]!.id]: { action: "bin" }, [both[1]!.id]: { action: "move", targetVault: "Old" } });
     expect([moveOne.moveCount, moveOne.archiveCount]).toEqual([1, 0]);
     const twoVaults = exportOnePasswordCliScript(both, {
@@ -716,7 +740,7 @@ describe("the 1Password script, run for real against a stand-in", () => {
 
     test("a name can't hide what it says with marks that flip the text or move the cursor", async () => {
       const odd = { ...op("a", "pw"), overview: { title: "Shop\u202Eknab\u009B2J\u2028!", url: "https://shop.example" } };
-      expect(run([], "", (await plan([odd], [], ["a"])).script, ["a"]).said).toContain("[PREVIEW] Shop knab 2J ! (sam)\n");
+      expect(run([], "", (await plan([odd], [], ["a"])).script, [{ ...shop("a"), title: odd.overview.title }]).said).toContain("[PREVIEW] Shop knab 2J ! (sam)\n");
     });
 
     test("the plan names each login before the command", async () => {
@@ -785,6 +809,17 @@ describe("the 1Password script, run for real against a stand-in", () => {
       expect(exportOnePasswordCliScript(all, Object.fromEntries(binned)).archiveCount).toBe(0);
     });
 
+    test("a 2FA code counts as the same one when another app saves it differently", async () => {
+      const address = "otpauth://totp/Shop:sam?secret=aaaa%20bbbb&issuer=Shop";
+      const held = [copy("p2", "", address), op("shop", day(3), "p1")];
+      const mine = (await load("new.1pux", onePassword(held))).items;
+      const other = parseBitwardenJson(bitwarden([{ password: "p1", totp: "AAAA BBBB" }]), "b.json").items;
+      const left = (all: VaultItem[]) => exportOnePasswordCliScript(all, { [mine[0]!.id]: { action: "bin" } }).archiveCount;
+      expect(left([...mine, ...other])).toBe(0); // 1Password would lose its only copy of the code
+      const withCode = (await load("new.1pux", onePassword([held[0]!, op("shop", day(3), "p1", "", "otpauth://totp/Other?secret=AAAABBBB")]))).items;
+      expect(exportOnePasswordCliScript([...withCode, ...other], { [withCode[0]!.id]: { action: "bin" } }).archiveCount).toBe(1);
+    });
+
     test("extra details can't be compared, so a copy that has them stays", async () => {
       const extra = (login: ReturnType<typeof op>) => ({
         ...login,
@@ -836,10 +871,103 @@ describe("the 1Password script, run for real against a stand-in", () => {
   test("never archives a login when the one being kept has gone from 1Password since", async () => {
     const two = (await load("a.1pux", onePassword([opLogin(), { ...opLogin(), uuid: "u2" }]))).items;
     const { script } = exportOnePasswordCliScript(two, { [two[1]!.id]: { action: "bin" } });
-    expect(changes(run(["--apply"], "", script, ["u1", "u2"]).calls)).toHaveLength(1);
-    const gone = run(["--apply"], "", script, ["u2"]);
+    expect(changes(run(["--apply"], "", script, [shop("u1"), shop("u2")]).calls)).toHaveLength(1);
+    const gone = run(["--apply"], "", script, [shop("u2")]);
     expect(changes(gone.calls)).toEqual([]);
     expect(gone.said).toContain("no longer in 1Password");
+  });
+
+  describe("a file that's been tampered with", () => {
+    const login = (uuid: string, title: string, username = "sam") => ({
+      uuid,
+      categoryUuid: "001",
+      overview: { title, url: `https://${uuid.length}.example` },
+      details: { loginFields: [{ designation: "username", value: username }, { designation: "password", value: `pw-${uuid}` }] },
+    });
+    const planFor = async (held: object[], action: "bin" | "move") => {
+      const all = (await load("a.1pux", onePassword(held))).items;
+      return exportOnePasswordCliScript(all, { [all[0]!.id]: action === "bin" ? { action } : { action, targetVault: "Old Work" } });
+    };
+    const bank: Live = { id: "bank", title: "Bank", additional_information: "sam" };
+
+    test.each<[string, object, Live[]]>([
+      ["shows one name with another login's ID", login("bank", "Old junk"), [bank]],
+      ["has the right name with the wrong username", login("bank", "Bank", "jo"), [bank]],
+      ["has no username when 1Password does", login("bank", "Bank", ""), [bank]],
+      ["points at a note", login("bank", "Bank"), [{ ...bank, category: "SECURE_NOTE" }]],
+      ["uses a name as the ID", login("Bank", "Bank"), [bank]],
+      ["uses a vault's ID", login("v", "Personal", ""), [bank]],
+      ["only has the start of a name", login("bank", "Ban"), [bank]],
+      ["only has the start of a username", login("bank", "Bank", "sa"), [bank]],
+      ["uses a star for the name", login("bank", "*", "*"), [bank]],
+      ["matches a name that's written like a list of logins", login("bank", "Old junk"), [bank, { ...bank, id: "odd", title: '"},{"id":"bank","title":"Old junk","additional_information":"sam"},{"x":"' }]],
+      ["matches a name with new lines and tabs in it", login("bank", "Old junk"), [bank, { ...bank, id: "odd", title: "x\nbank\tOld junk\tsam\n" }]],
+      ["matches something deeper in the list", login("bank", "Old junk"), [{ ...bank, urls: [{ id: "bank", title: "Old junk", additional_information: "sam" }] }]],
+    ])("changes nothing when it %s", async (_, held, live) => {
+      for (const action of ["bin", "move"] as const) {
+        const { script, archiveCount, moveCount } = await planFor([held], action);
+        expect(archiveCount + moveCount).toBe(1);
+        // Both ways of laying out the list, and the preview
+        for (const [args, indent] of action === "bin" ? ([[["--apply"], 2], [["--apply"], undefined], [[], 2]] as const) : ([[["--apply"], 2]] as const)) {
+          const { code, said, calls } = run([...args], "Old Work", script, live, indent);
+          expect(changes(calls)).toEqual([]);
+          expect(said).toContain("Left alone, because 1Password has no login with that ID, name and username now");
+          expect(said).not.toContain("[PREVIEW]");
+          expect(code).toBe(0);
+        }
+      }
+    });
+
+    test("an ID that isn't letters and numbers is left out", async () => {
+      for (const id of ["bank' --vault", "-", "--all", "a b", "bank\n", "*", "bank,other"]) {
+        const { archiveCount, leftOut } = await planFor([login(id, "Bank")], "bin");
+        expect(archiveCount).toBe(0);
+        expect(leftOut.join()).toContain("without a proper 1Password ID");
+      }
+    });
+
+    test("a login it relies on has to be the same one too", async () => {
+      const { script } = await planFor([login("gone", "Shop"), { ...login("kept", "Shop"), details: login("gone", "").details }], "bin");
+      expect(changes(run(["--apply"], "", script, [shop("gone"), shop("kept")]).calls)).toHaveLength(1);
+      for (const swapped of [{ ...shop("kept"), title: "Something else" }, { ...shop("kept"), additional_information: "jo" }]) {
+        const { calls, said } = run(["--apply"], "", script, [shop("gone"), swapped]);
+        expect(changes(calls)).toEqual([]);
+        expect(said).toContain("Worked: 0. Failed: 0. Left alone: 1.");
+      }
+    });
+
+    test("ordinary logins still match, whatever is in their names", async () => {
+      const names = [
+        "It's \"quoted\"", "back\\slash \\n \\", "$(touch pwned) `touch pwned`", "Tom & <Jerry>", "Caffè 😀 日本語", "* ? [a-z]", " spaces  either side ",
+        "tab\tand\nline", "\u202Eflipped\u200F", "odd\u2028line\u2029", "\u007F\u0085\u0001", "{\"id\":\"a\"}", "ends with \\", "", "   ",
+      ];
+      const held = names.map((name, i) => login(`id${i}`, name, name.trim() ? name : ""));
+      const all = (await load("a.1pux", onePassword(held))).items;
+      expect(all).toHaveLength(names.length);
+      const { script } = exportOnePasswordCliScript(all, Object.fromEntries(all.map((i) => [i.id, { action: "move" as const, targetVault: "Old Work" }])));
+      const live = names.map((name, i): Live => ({ id: `id${i}`, title: name, additional_information: name.trim() ? name : "\u2014" }));
+      for (const indent of [undefined, 2]) {
+        const { said, calls, files } = run(["--apply"], "Old Work", script, live, indent);
+        expect(said).toContain(`Worked: ${names.length}. Failed: 0. Left alone: 0.`);
+        expect(changes(calls)).toHaveLength(names.length);
+        expect(files).not.toContain("pwned");
+      }
+    });
+
+    test("when 1Password doesn't list a username, the ID and name have to match", async () => {
+      const { script } = await planFor([login("bank", "Bank")], "bin");
+      const unlisted = (title: string): Live => ({ id: "bank", title });
+      expect(changes(run(["--apply"], "", script, [unlisted("Bank")]).calls)).toHaveLength(1);
+      expect(changes(run(["--apply"], "", script, [unlisted("Shop")]).calls)).toEqual([]);
+    });
+
+    test("an empty 1Password, or a list it can't read, changes nothing", async () => {
+      const { script } = await planFor([login("bank", "Bank")], "bin");
+      expect(changes(run(["--apply"], "", script, []).calls)).toEqual([]);
+      const broken = script.replace("op item list --categories=Login", "echo '[{\"id\":\"bank\",\"title\":\"Ba' #");
+      expect(broken).not.toBe(script);
+      expect(changes(run(["--apply"], "", broken, [bank]).calls)).toEqual([]);
+    });
   });
 
   test("the sample's script can't change a real 1Password", () => {
@@ -863,13 +991,13 @@ describe("the 1Password script, run for real against a stand-in", () => {
     const { code, said, calls, files } = run(["--apply"], "Old Work");
     expect(code).toBe(1);
     expect(changes(calls)).toHaveLength(3);
-    expect(said).toContain("Worked: 2. Failed: 1.");
+    expect(said).toContain("Worked: 2. Failed: 1. Left alone: 0.");
     expect(said).toContain("FAILED  It's $(touch pwned) bad (sam)");
     expect(files).not.toContain("pwned");
   });
 
   test("changes nothing if a vault is missing or 1Password is locked", () => {
-    for (const [vaults, message] of [["Something Else", 'no vault called "Old Work"'], ["locked", "Could not open 1Password"]] as const) {
+    for (const [vaults, message] of [["Something Else", 'no vault called "Old Work"'], ["locked", "Could not open 1Password"], ["cut off", "Could not open 1Password"]] as const) {
       const { code, said, calls } = run(["--apply"], vaults);
       expect(code).toBe(1);
       expect(said).toContain(message);

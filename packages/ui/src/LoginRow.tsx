@@ -1,4 +1,4 @@
-import { describeExtras, isSafeHttpUrl, shortAddress, type ClassifiedItem, type DecisionRecord, type TriageAction } from "../../core/src/index";
+import { clip, describeExtras, isSafeHttpUrl, shortAddress, type ClassifiedItem, type DecisionRecord, type TriageAction } from "../../core/src/index";
 import { ExternalIcon } from "./icons";
 
 const CHOICES: { action: TriageAction; label: string }[] = [
@@ -20,7 +20,7 @@ const EFFORT: Record<string, string> = {
 function plainDate(date: string): string {
   const day = /^\d{4}-\d{2}-\d{2}/.exec(date)?.[0];
   const parsed = day ? new Date(`${day}T12:00:00`) : null;
-  if (!parsed || Number.isNaN(parsed.getTime())) return date;
+  if (!parsed || Number.isNaN(parsed.getTime())) return clip(date, 40);
   return parsed.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
 }
 
@@ -69,7 +69,7 @@ export function LoginRow({ ci, choice, inGroup, ending, marked, folder, onMark, 
   const action = choice?.action ?? "keep";
   const { facts, worries } = factsAbout(ci, inGroup);
   const closeUrl = closure && isSafeHttpUrl(closure.url) ? closure.url : undefined;
-  const site = ci.item.canonicalDomain || "the company’s website";
+  const site = clip(item.canonicalDomain) || "the company’s website";
 
   const choose = (next: TriageAction) => {
     if (next === "move") onChoose({ action: next, targetVault: choice?.targetVault || folder });
@@ -81,9 +81,9 @@ export function LoginRow({ ci, choice, inGroup, ending, marked, folder, onMark, 
     <div className="kt-row" data-focused={marked} data-action={action} onClick={onMark} onFocus={onMark}>
       <div className="kt-row-main">
         <div className="kt-row-left">
-          <p className="kt-item-title">{item.title}</p>
-          {!inGroup && <p className="kt-item-meta">{item.username || "No username saved"}</p>}
-          <p className="kt-item-meta">{shortAddress(item.url) || item.canonicalDomain || "No website saved"}</p>
+          <p className="kt-item-title">{clip(item.title)}</p>
+          {!inGroup && <p className="kt-item-meta">{clip(item.username) || "No username saved"}</p>}
+          <p className="kt-item-meta">{clip(shortAddress(item.url) || item.canonicalDomain) || "No website saved"}</p>
           <p className="kt-item-meta">
             From {cameFrom(item.sourceLabel)}
             {item.updatedAt ? `, last changed ${plainDate(item.updatedAt)}` : ""}
@@ -98,7 +98,7 @@ export function LoginRow({ ci, choice, inGroup, ending, marked, folder, onMark, 
           {worries.length > 0 && <p className="kt-item-worry">{worries.join(" ")}</p>}
         </div>
 
-        <div className="kt-choices" role="group" aria-label={`What to do with ${item.title}`}>
+        <div className="kt-choices" role="group" aria-label={`What to do with ${clip(item.title)}`}>
           {CHOICES.map((c) => (
             <button
               key={c.action}
