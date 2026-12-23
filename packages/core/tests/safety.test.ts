@@ -837,15 +837,19 @@ describe("the 1Password script, run for real against a stand-in", () => {
       expect(archiveCount).toBe(goes ? 1 : 0);
     });
 
-    test("a 2FA code counts as the same one when another app saves it differently", async () => {
-      const address = "otpauth://totp/Shop:sam?secret=aaaa%20bbbb&issuer=Shop";
+    const picture = `&image=${"x".repeat(5000)}`; // so long that it isn't read
+    test.each([
+      ["differently", "otpauth://totp/Shop:sam?secret=aaaa%20bbbb&issuer=Shop", "AAAA BBBB", 1],
+      ["without the picture", `otpauth://totp/Shop:sam?secret=aaaabbbb${picture}`, "AAAABBBB", 1],
+      ["with a picture", "AAAABBBB", `otpauth://totp/Shop:sam?secret=aaaabbbb${picture}`, 0],
+    ])("a 2FA code counts as the same one when another app saves it %s", async (_, address, elsewhere, goes) => {
       const held = [copy("p2", "", address), op("shop", day(3), "p1")];
       const mine = (await load("new.1pux", onePassword(held))).items;
-      const other = parseBitwardenJson(bitwarden([{ password: "p1", totp: "AAAA BBBB" }]), "b.json").items;
+      const other = parseBitwardenJson(bitwarden([{ password: "p1", totp: elsewhere }]), "b.json").items;
       const left = (all: VaultItem[]) => exportOnePasswordCliScript(all, { [mine[0]!.id]: { action: "bin" } }).archiveCount;
       expect(left([...mine, ...other])).toBe(0); // 1Password would lose its only copy of the code
       const withCode = (await load("new.1pux", onePassword([held[0]!, op("shop", day(3), "p1", "", "otpauth://totp/Other?secret=AAAABBBB")]))).items;
-      expect(exportOnePasswordCliScript([...withCode, ...other], { [withCode[0]!.id]: { action: "bin" } }).archiveCount).toBe(1);
+      expect(exportOnePasswordCliScript([...withCode, ...other], { [withCode[0]!.id]: { action: "bin" } }).archiveCount).toBe(goes);
     });
 
     test("extra details can't be compared, so a copy that has them stays", async () => {

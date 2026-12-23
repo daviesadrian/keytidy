@@ -64,7 +64,7 @@ function pageOf(rawUrl: string, parsed: URL): string {
   const hash = parsed.hash.replace(/^#!?/, "");
   const plain =
     [...parsed.pathname.split("/"), ...hash.split("/")].every((part) => part === "" || PLAIN_PAGE.test(part)) &&
-    [...parsed.searchParams.keys()].every((key) => RETURN_KEY.test(key));
+    parsed.search.slice(1).split("&").every((part) => part === "" || RETURN_KEY.test(part.split("=", 1)[0]!));
   return plain ? "" : `${withoutEnding(parsed.pathname, /\//)}${parsed.search}${parsed.hash}`;
 }
 
@@ -182,7 +182,10 @@ const codeIn = once((item: VaultItem) => {
 /** Whether `other` also has the 2FA code and notes that `binned` and `kept` share, so archiving `binned` loses neither. */
 function holdsWhatTheyShare(other: VaultItem, binned: VaultItem, kept: VaultItem, effort: Effort): boolean {
   if (!effort.spend(noteLines(binned).size * ONE_LOOK)) return false;
-  if (binned.hasTotp && codeIn(binned) === codeIn(kept) && codeIn(other) !== codeIn(kept)) return false;
+  // Very long codes aren't read, so they could be the same one written two ways
+  const tooLong = [binned, kept].some((item) => (item._secretTotp ?? "").length > LONGEST_QUERY);
+  const sharesCode = binned.hasTotp && kept.hasTotp && (tooLong || codeIn(binned) === codeIn(kept));
+  if (sharesCode && codeIn(other) !== codeIn(kept)) return false;
   if ([...noteLines(binned)].some((line) => noteLines(kept).has(line) && !noteLines(other).has(line))) return false;
   return !(binned._extras?.length && kept._extras?.length); // what's in these isn't read, so there's no telling
 }

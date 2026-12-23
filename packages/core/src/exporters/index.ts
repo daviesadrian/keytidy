@@ -181,7 +181,7 @@ export function exportBitwardenJson(
     const key = folderKey(name);
     const known = idByName.get(key);
     if (known !== undefined) return known;
-    const id = `kt-folder-${folders.size + 1}-${key.replace(/[^a-z0-9]+/g, "-")}`;
+    const id = `kt-folder-${folders.size + 1}-${key.slice(0, 60).replace(/[^a-z0-9]+/g, "-")}`;
     folders.set(id, { id, name: name.trim() });
     idByName.set(key, id);
     return id;
@@ -253,13 +253,20 @@ function shellLabel(item: VaultItem): string {
   return shellQuote(sanitizeShellComment(who ? `${item.title} (${who})` : item.title));
 }
 
+const CODES = new Map<string, string>();
+/** A character written out as the codes bash reads. Each one is only worked out once, because a name can hold millions. */
+function asCode(ch: string): string {
+  const code = CODES.get(ch) ?? Array.from(new TextEncoder().encode(ch), (byte) => `\\${byte.toString(8)}`).join("");
+  CODES.set(ch, code);
+  return code;
+}
+
 /** Text exactly as 1Password holds it, with anything that could hide or reorder it on the screen written out as a code. */
 function shellExact(value: string): string {
   const odd = /[\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
   // eslint-disable-next-line no-control-regex
   const oneLine = value.replace(/[\x00-\x1f]/g, " ");
   if (oneLine.search(odd) < 0) return shellQuote(oneLine);
-  const asCode = (ch: string) => Array.from(new TextEncoder().encode(ch), (byte) => `\\${byte.toString(8)}`).join("");
   return `$'${oneLine.replace(/[\\']/g, "\\$&").replace(odd, asCode)}'`;
 }
 
@@ -365,8 +372,9 @@ export function exportOnePasswordCliScript(
   const archives: { item: VaultItem; needs: VaultItem[][] }[] = [];
   const left = { otherApp: 0, noId: 0, noName: 0, sameItemKept: 0, keptElsewhere: 0, tooMany: 0, tooBig: 0, noVault: 0, twoVaults: 0 };
   const who = once(whoItIs);
-  let room = 10_000_000; // letters, so the script never gets too big to save
-  const fits = (letters: number) => (room -= letters) >= 0;
+  let room = 3_000_000; // letters, so the script never gets too big to save
+  const fits = (logins: VaultItem[]) =>
+    (room -= logins.reduce((sum, i) => sum + (i.sourceItemId ?? "").length + (i.sourceTitle ?? i.title).length + i.username.length + i.vaultOrFolder.length, 0)) >= 0;
 
   // One entry for each item in 1Password, however many of the exports it's in
   const rowsById = new Map<string, VaultItem[]>();
@@ -398,7 +406,7 @@ export function exportOnePasswordCliScript(
     const item = now ?? rows.at(-1)!;
     if (actions.has("keep") || actions.has("close_first")) left.sameItemKept++;
     else if (LOOKS_EMPTY.test(item.sourceTitle ?? item.title)) left.noName++;
-    else if (!fits(item.title.length + item.username.length + item.vaultOrFolder.length)) left.tooBig++;
+    else if (!fits([item])) left.tooBig++;
     else if (actions.has("move")) {
       const marked = rows.filter((r) => actionFor(r) === "move");
       const targets = [...new Set(marked.map((r) => decisions[r.id]?.targetVault?.trim() ?? ""))].filter(Boolean);
@@ -415,7 +423,7 @@ export function exportOnePasswordCliScript(
         tooMany ||= answer === "too many to check";
         if (elsewhere) break;
         for (const any of typeof answer === "string" || tooMany ? [] : answer.needs) {
-          tooMany ||= !fits(any.reduce((sum, login) => sum + who(login).length, 0));
+          tooMany ||= !fits(any);
           if (!tooMany) needs.push(any);
         }
       }

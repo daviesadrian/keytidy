@@ -2,6 +2,11 @@
 export const MOST_LOGINS = 20_000;
 export const MOST_ADDRESSES = 40_000;
 export const MOST_COLUMNS = 500;
+/** How much text one export can hold. That's about 20,000 ordinary logins. */
+export const MOST_TEXT_MB = 25;
+export const MOST_TEXT = MOST_TEXT_MB * 1024 * 1024;
+/** One folder can hold every login, so a very long name would be read thousands of times over. */
+export const LONGEST_FOLDER = 2000;
 /** How many boxes inside boxes a file can have. Real exports have fewer than ten. */
 const DEEPEST = 100;
 

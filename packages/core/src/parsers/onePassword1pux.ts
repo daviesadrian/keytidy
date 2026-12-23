@@ -1,9 +1,9 @@
 import type { ParseResult, VaultItem } from "../types";
 import { extractEmailDomain, getCanonicalDomain } from "../utils/domain";
 import { stableItemId } from "../utils/hash";
-import { checkCount, readJson } from "../utils/limits";
+import { checkCount, MOST_TEXT, MOST_TEXT_MB, readJson } from "../utils/limits";
 
-const MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024; // 64 MB cap protects against ZIP bombs
+const TOO_BIG = `The logins inside come to more than ${MOST_TEXT_MB} MB.`;
 
 async function inflateRawBounded(payload: Uint8Array, maxBytes: number): Promise<Uint8Array | null> {
   const copy = new Uint8Array(payload.byteLength);
@@ -48,8 +48,8 @@ async function inflateRawBounded(payload: Uint8Array, maxBytes: number): Promise
 
 /**
  * Minimal, zero-dependency, bounds-checked ZIP central-directory reader using
- * native Web `DecompressionStream("deflate-raw")`. Enforces a 64 MB streaming
- * decompressed byte cap to protect against ZIP bombs.
+ * native Web `DecompressionStream("deflate-raw")`. Stops unpacking once there's
+ * more than MOST_TEXT, so a small file can't turn into a huge one.
  */
 async function extractZipEntryText(bytes: Uint8Array, targetFileName: string): Promise<{ text: string | null; error?: string }> {
   if (bytes.length < 22) return { text: null, error: "File is too small to be a valid .1pux archive." };
@@ -99,8 +99,8 @@ async function extractZipEntryText(bytes: Uint8Array, targetFileName: string): P
     if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localHeaderOffset === 0xffffffff) {
       return { text: null, error: "ZIP64 entries are not supported." };
     }
-    if (uncompressedSize > MAX_UNCOMPRESSED_BYTES) {
-      return { text: null, error: "export.data exceeds the 64 MB safety cap." };
+    if (uncompressedSize > MOST_TEXT) {
+      return { text: null, error: TOO_BIG };
     }
     if (localHeaderOffset + 30 > bytes.length || view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
       return { text: null, error: "Corrupted local file header inside .1pux archive." };
@@ -115,15 +115,15 @@ async function extractZipEntryText(bytes: Uint8Array, targetFileName: string): P
 
     const payload = bytes.subarray(dataStart, dataStart + compressedSize);
     if (method === 0) {
-      if (payload.byteLength > MAX_UNCOMPRESSED_BYTES) {
-        return { text: null, error: "export.data exceeds the 64 MB safety cap." };
+      if (payload.byteLength > MOST_TEXT) {
+        return { text: null, error: TOO_BIG };
       }
       return { text: strict.decode(payload) };
     }
     if (method === 8) {
-      const inflated = await inflateRawBounded(payload, MAX_UNCOMPRESSED_BYTES);
+      const inflated = await inflateRawBounded(payload, MOST_TEXT);
       if (!inflated) {
-        return { text: null, error: "Could not decompress export.data (corrupt stream or exceeded 64 MB cap)." };
+        return { text: null, error: `The logins inside are damaged, or they come to more than ${MOST_TEXT_MB} MB.` };
       }
       return { text: strict.decode(inflated) };
     }

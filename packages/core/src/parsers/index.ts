@@ -1,11 +1,11 @@
 import type { ParseResult, VaultItem } from "../types";
 import { fingerprintBytes, stableItemId } from "../utils/hash";
-import { MOST_ADDRESSES, MOST_LOGINS, TooMuchInFile } from "../utils/limits";
+import { LONGEST_FOLDER, MOST_ADDRESSES, MOST_LOGINS, MOST_TEXT, MOST_TEXT_MB, TooMuchInFile } from "../utils/limits";
 import { parseBitwardenJson } from "./bitwardenJson";
 import { parseCsvExport } from "./csv";
 import { parseOnePassword1pux } from "./onePassword1pux";
 
-const MAX_INPUT_FILE_BYTES = 50 * 1024 * 1024; // 50 MB safety cap per dropped file
+const MAX_INPUT_FILE_BYTES = 50 * 1024 * 1024; // 50 MB for a .1pux, because it can hold attachments too
 
 export interface NamedFileInput {
   name: string;
@@ -32,6 +32,8 @@ const leftOut = (fileName: string, why: string): ParseResult => ({
 
 const TOO_MUCH = `It has more in it than Keytidy can sort without freezing. The most it takes is ${MOST_LOGINS.toLocaleString("en-GB")} logins in one file.`;
 
+const TOO_BIG = `It's too big to open. The most Keytidy takes is ${MOST_TEXT_MB} MB, or 50 MB for a .1pux with attachments.`;
+
 /** Every web address in the file, because one login can hold thousands of them. */
 const countAddresses = (items: VaultItem[]) =>
   items.reduce((sum, item) => {
@@ -47,25 +49,21 @@ const countAddresses = (items: VaultItem[]) =>
 export async function parseVaultFile(input: NamedFileInput): Promise<ParseResult> {
   const result = await readVaultFile(input);
   if (countAddresses(result.items) > MOST_ADDRESSES) return leftOut(input.name, TOO_MUCH);
+  if (result.items.some((item) => item.vaultOrFolder.length > LONGEST_FOLDER)) {
+    return leftOut(input.name, `It has a folder or vault with a name over ${LONGEST_FOLDER.toLocaleString("en-GB")} letters long, so it doesn't look like a real export.`);
+  }
   const fileKey = stableItemId([await fingerprintBytes(input.bytes)]);
   return { ...result, fileKey, items: result.items.map((item, i) => ({ ...item, id: `${fileKey}_${i}` })) };
 }
 
 async function readVaultFile(input: NamedFileInput): Promise<ParseResult> {
-  if (input.bytes.byteLength > MAX_INPUT_FILE_BYTES) {
-    return {
-      source: "generic_csv",
-      sourceLabel: "File skipped",
-      fileName: input.name,
-      items: [],
-      warnings: [`"${input.name}" exceeds the 50 MB per-file safety limit.`],
-    };
-  }
+  const isZip = input.bytes[0] === 0x50 && input.bytes[1] === 0x4b;
+  if (input.bytes.byteLength > (isZip ? MAX_INPUT_FILE_BYTES : MOST_TEXT)) return leftOut(input.name, TOO_BIG);
 
   try {
     const lower = input.name.toLowerCase();
 
-    if (lower.endsWith(".1pux") || (input.bytes.length >= 2 && input.bytes[0] === 0x50 && input.bytes[1] === 0x4b)) {
+    if (lower.endsWith(".1pux") || isZip) {
       return await parseOnePassword1pux(input.bytes, input.name);
     }
 
@@ -103,13 +101,7 @@ export async function parseBrowserFiles(fileList: FileList | File[]): Promise<Pa
   const results: ParseResult[] = [];
   for (const file of files) {
     if (file.size > MAX_INPUT_FILE_BYTES) {
-      results.push({
-        source: "generic_csv",
-        sourceLabel: "File skipped",
-        fileName: file.name,
-        items: [],
-        warnings: [`"${file.name}" exceeds the 50 MB per-file safety limit.`],
-      });
+      results.push(leftOut(file.name, TOO_BIG));
       continue;
     }
     try {
