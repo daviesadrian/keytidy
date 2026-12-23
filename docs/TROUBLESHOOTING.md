@@ -13,7 +13,7 @@ It does that when it can't be sure of reading every password correctly. The mess
 
 ### Nothing showed up from my file
 
-Keytidy reads `.csv`, Bitwarden `.json` and 1Password `.1pux` files, up to 25 MB and 20,000 logins each. A `.1pux` can be up to 50 MB if the rest is attachments. For any other app, export a `.csv`. If that doesn't work, [open an issue](https://github.com/daviesadrian/keytidy/issues/new/choose) and tell us which app it came from and the names of the columns in the top row. Please don't send the file.
+Keytidy reads `.csv`, Bitwarden `.json` and 1Password `.1pux` files, up to 25 MB and 20,000 logins between all the ones you have open. A `.1pux` can be up to 50 MB if the rest is attachments. For any other app, export a `.csv`. If that doesn't work, [open an issue](https://github.com/daviesadrian/keytidy/issues/new/choose) and tell us which app it came from and the names of the columns in the top row. Please don't send the file.
 
 ### My 2FA codes are missing
 

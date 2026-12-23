@@ -1154,7 +1154,9 @@ describe("the 1Password script, run for real against a stand-in", () => {
     });
 
     test("the website matches however the address is written, and only the website goes in the script", async () => {
+      const odd = ["https://a\"b'c$(touch\u00A0pwned)$(touch${IFS}pwned)`d.example/", "https://\u202Eflipped.example\u200F/", "https://<shop>&co.example/"];
       const unclear = [
+        ...odd,
         "file:///Users/hush", "https://sam:hush#2@shop.example/", "https://sam:hush/2@shop.example/", "https://sam:hush?2@shop.example/", "sam:hush@nas:99999",
         "https://sam:12345#hush@nas.example/", "https://sam:hush@shop.example/@sam", "https://sam:hu@sh/hush@shop.example/", "https://sam:hush", "sam:hush", "sam:hush%40nas.example",
         "https://sam:hush%40nas.example/", "https://sam%3Ahush%40nas.example/", "https://nas:5000/sam@shop.example", "https:/sam:hush@shop.example/", "https:sam:hush@shop.example",
@@ -1164,16 +1166,16 @@ describe("the 1Password script, run for real against a stand-in", () => {
       ];
       const addresses = [
         "https://Shop.Example/Path?token=hush#hush", "HTTP://shop.example:8080", "https://hush:hush@shop.example/", "shop.example/login?hush", "", "http://caffè.example/é",
-        "https://例え.jp/?q=hush", "android://hush@com.shop.app/", "https://a\"b'c$(touch\u00A0pwned)$(touch${IFS}pwned)`d.example/",
+        "https://例え.jp/?q=hush", "android://hush@com.shop.app/",
         "https://[::1]:8080/hush", "https://shop.example/@sam", "ssh://sam:hush@shop.example:22", "https://sam:hush@b.example/",
-        "https://\u202Eflipped.example\u200F/", "https://a.example/ c", "https://<shop>&co.example/", "https://Straße.example./",
+        "https://a.example/ c", "https://Straße.example./",
       ];
       const held = [...addresses, ...unclear].map((url, i) => ({ ...login(`id${i}`, "Shop"), overview: { title: "Shop", url } }));
       const all = (await load("a.1pux", onePassword(held))).items;
       const { script, leftOut } = exportOnePasswordCliScript(all, Object.fromEntries(all.map((i) => [i.id, { action: "move" as const, targetVault: "Old Work" }])));
       expect(script).not.toContain("hush");
       expect(leftOut).toEqual([expect.stringContaining(`Left out ${unclear.length}, because there's no telling which website`)]);
-      const live = addresses.map((href, i): Live => ({ ...shop(`id${i}`), ...(href ? at(href, "https://second.example") : { urls: undefined }) }));
+      const live = addresses.map((href, i): Live => ({ ...shop(`id${i}`), ...(href ? at(href, odd[i % 4] ?? "https://second.example") : { urls: undefined }) }));
       const urls = (one: Live) => one.urls as { href: string }[] | undefined;
       const lastIsMain = live.map((one) => ({ ...one, urls: urls(one) && [...urls(one)!].reverse() }));
       const noneIsMain = live.map((one) => ({ ...one, urls: urls(one)?.map(({ href }) => ({ href, primary: false })) }));
@@ -1288,7 +1290,9 @@ describe("a password never turns up where it shouldn't", () => {
     (await load("a.1pux", onePassword([{ uuid: "u1", categoryUuid: "001", updatedAt: 1_700_000_000, overview, details: { loginFields } }]))).items;
 
   test("a password box with user or email in its name isn't the username", async () => {
-    for (const name of ["user[password]", "user_password", "email_password", "userpass", "username_password", "user_pwd", "userPin", "user_pin", "user[otp]", "Email passcode", "userpw", "userpin", "emailpw", "usermdp", "user_kennwort", "user_psw", "user_key", "user_confirm", "user[confirm]", "userAnswer", "user_hint", "user[clave]", "user_memorable_word", "user_verify", "userVerification", "userNewPin", "userPinCode", "user"]) {
+    for (const name of ["user[password]", "user_password", "email_password", "userpass", "username_password", "user_pwd", "userPin", "user_pin", "user[otp]", "Email passcode", "userpw", "userpin", "emailpw", "usermdp", "user_kennwort", "user_psw", "user_key", "user_confirm", "user[confirm]", "userAnswer", "user_hint", "user[clave]", "user_memorable_word", "user_verify", "userVerification", "userNewPin", "userPinCode",
+      "user_pincode", "userPincode", "user[totp]", "user[security_code]", "user_access_code", "user[mfa_code]", "user_recovery_code", "emailCode", "user[maiden_name]", "user[cvv]", "UserCode", "user_2fa", "user_3ds",
+      "user_sifre", "user_losenord", "user_jelszo", "user_\u5bc6\u7801", "user_\u{1F511}", "user_pasword", "user_old_password", "sifre_username", "user"]) {
       const box = { name, designation: "password", fieldType: "P", value: SECRET };
       const marked = name === "user";
       for (const boxes of [[box], [{ designation: "username", name: "user", value: "" }, box], ...(marked ? [] : [[{ name, value: SECRET }]])]) {
@@ -1324,10 +1328,23 @@ describe("a password never turns up where it shouldn't", () => {
       expect((await holding([{ name, fieldType: "E", value: "sam@x.example" }]))[0]).toMatchObject({ username: "sam@x.example", _secretPassword: undefined });
     }
     const password = { name: "user[password]", fieldType: "P", value: SECRET };
-    for (const name of ["user_session[email]", "username", "Email address", "shipping_email", "user_login", "UserCode", "user_spinner"]) {
+    for (const name of ["user_session[email]", "username", "Email address", "user_login", "user[id]", "user1", "txtUserName", "ctl00$MainContent$UserNameTextBox", "j_username", "os_username", "session[username_or_email]", "loginForm:userId", "USER"]) {
       const items = await holding([{ name: "email", value: "" }, password, { name, fieldType: "T", value: "sam" }]);
       expect([name, items[0]!.username, items[0]!._secretPassword]).toEqual([name, "sam", SECRET]);
     }
+  });
+
+  test("a box with an odd name is only the username if it has an email address in it, and it's never dropped without a word", async () => {
+    const password = { name: "pw", designation: "password", fieldType: "P", value: SECRET };
+    for (const name of ["shipping_email", "UserCode", "user_spinner"]) {
+      expect((await holding([password, { name, fieldType: "T", value: "sam@x.example" }]))[0]).toMatchObject({ username: "sam@x.example" });
+      for (const value of ["sam", "rex and sam@x.example"]) expect((await holding([password, { name, fieldType: "T", value }]))[0]).toMatchObject({ username: "", _extras: ["extra fields"] });
+    }
+    for (const name of ["user_password", "user_old_password", "user_pin", "user_token"]) {
+      expect((await holding([password, { name, fieldType: "T", value: "P@ss.example" }]))[0]).toMatchObject({ username: "", _extras: ["extra fields"] });
+    }
+    // With no other password, and no sign it's an email box, this could be a password with an @ in it
+    expect((await holding([{ name: "user_sifre", fieldType: "T", value: "P@ss.hush" }]))[0]).toMatchObject({ username: "" });
   });
 
   test.each([
@@ -1340,6 +1357,12 @@ describe("a password never turns up where it shouldn't", () => {
     `https://sam\uFF1A${SECRET}\uFF20shop.example/`, `https://sam:${SECRET}`, `sam:${SECRET}`, `sam:x@${SECRET}`, `sam:${SECRET}@shop.example`, `https://sam@nas:${SECRET}`, `https://shop.example/sam%3A${SECRET}%40nas.example`,
     `https://shop.example/a?loginuse=admin&loginpas=${SECRET}`, `https://shop.example/a?pw=${SECRET}`, `https://shop.example/a?p=${SECRET}`, `https://shop.example/a?${SECRET}`, `https://shop.example/a#${SECRET}`, `https://shop.example/a#sam:${SECRET}`,
     `https://shop.example/a;user=sam;password=${SECRET}`, `https://shop.example/a;${SECRET}`, `https://shop.example/a/password=${SECRET}/b`, `https://shop.example/#/a/password=${SECRET}`, `https://sam?1:${SECRET}@shop.example/`,
+    `sqlserver://db.example;user=sa;password=${SECRET}`, `sqlserver://db.example:1433;user=sa;password=${SECRET}`, `sqlserver://db.example\\SQLEXPRESS;user=sa;password=${SECRET}`, `sqlserver://db.example;user=sa;password=P@${SECRET}`, `sqlserver://db.example:1433;user=sa;password=P@${SECRET}`,
+    `https://nas.example;password=${SECRET}`, `https://nas.example&user=sam&pass=${SECRET}`, `https://nas.example,pw=${SECRET}`, `https://nas.example=${SECRET}`, `https://nas.example|${SECRET}`, `https://nas.example;${SECRET}`, `https://nas.example\uff1bpw=${SECRET}`, `https://nas.example pw=${SECRET}`,
+    `https://nas.example%3Fpw%3D${SECRET}`, `ssh://nas.example%3Bpw%3D${SECRET}`, `ssh://nas.example%3Bpw%3DP@${SECRET}`, `rtsp://192.168.1.10;user=admin;password=${SECRET}`, `ldap://dir.example;bindpw=${SECRET}`, `ldap://[::1];bindpw=${SECRET}`, `https://nas.example:bad/x;password=P@${SECRET}`,
+    `https://nas.example/login%3Fpassword%3D${SECRET}`, `https://nas.example/login&user=sam&pass=${SECRET}`, `https://nas.example/login pw=${SECRET}`, `https://nas.example/login|${SECRET}`, `https://nas.example/a/x%26${SECRET}/b`,
+    `Server=db.example;User Id=sa;Password=${SECRET}`, `nas.example;password=${SECRET}`, `nas.example&user=sam&pass=${SECRET}`, `nas.example, password=${SECRET}`, `nas.example;password=P@${SECRET}`, `user=sa password=${SECRET}`, `nas.example,${SECRET}`, `//nas.example&${SECRET}`, `https://nas.example;pw=${SECRET}:1/@sam`,
+    `androidapp://com.shop.app?pw=${SECRET}`, `androidapp://com.shop.app;pw=${SECRET}`, `android://key==@com.shop.app/x;pw=${SECRET}`,
     `https:/sam:${SECRET}@shop.example/`, `ssh://sam:x\\${SECRET}@box.example`, `ssh://sam:${SECRET}\\x@box.example`, `https://sam:x@y/${SECRET}@shop.example/`, `https://sam:P@${SECRET}#1@shop.example/`, `https://sam:/${SECRET}/@shop.example/`, `//sam:${SECRET}@shop.example/`, `https:///sam:${SECRET}@shop.example`, `https://sam:x@y${SECRET}@shop.example/`,
   ])("one in a web address stays off the page, the checklist and the script: %s", async (url) => {
     for (const title of ["Shop", ""]) {
@@ -1359,7 +1382,9 @@ describe("a password never turns up where it shouldn't", () => {
   test("the website is still shown when there's a sign in part before it", () => {
     for (const [url, shown] of [
       ["https://sam:pw@www.nas.example/admin", "nas.example/admin"],
-      ["https://sam:p#w@nas.example/", "nas.example"],
+      ["https://sam:p%23w!@nas.example/", "nas.example"],
+      ["https://sam%40shop.example:pw@nas.example/", "nas.example"],
+      ["https://sam:p#w@nas.example/", "Website hidden, as there might be a password in it"],
       ["https://social.example/@sam", "social.example/@sam"],
       ["http://nas.example:5000/@sam", "nas.example"],
       ["http://nas.example:5000/inbox/sam@shop.example", "nas.example"],
@@ -1369,11 +1394,27 @@ describe("a password never turns up where it shouldn't", () => {
       ["https://CORP\\sam:pw@intranet.example/", "CORP"],
       ["https://sam@shop.example/a", "shop.example/a"],
       ["sam@shop.example/a", "shop.example/a"],
-      ["https://shop.example/a:b/c", "shop.example/a:b/c"],
+      ["https://shop.example/a:b/c", "shop.example"],
+      ["https://wiki.example/w/Special:Login", "wiki.example/w"],
+      ["android://key==@com.shop.app/a:b", "key==@com.shop.app"],
       ["https://shop.example/a?next=b:c@d", "shop.example/a"],
       ["https://shop.example/login;id=1", "shop.example/login"],
       ["https://shop.example/a/id=1/b", "shop.example/a"],
       ["My Shop", "My Shop"],
+      ["Marks & Spencer", "Marks & Spencer"],
+      ["Tesco (Groceries), home", "Tesco (Groceries), home"],
+      ["https://nas.example;password=x", "nas.example"],
+      ["sqlserver://db.example\\SQLEXPRESS;user=sa;password=x", "db.example\\SQLEXPRESS"],
+      ["https://nas.example&user=sam&pass=x", "nas.example"],
+      ["nas.example user=sam pass=x", "nas.example"],
+      ["Server=db.example;Password=x", "Website hidden, as there might be a password in it"],
+      ["https://caf\u00e9.example/men\u00fc/start", "caf\u00e9.example/men\u00fc/start"],
+      ["https://\u{1F4A9}.example/", "\u{1F4A9}.example"],
+      ["https://*.shop.example/", "*.shop.example"],
+      ["https://my_nas-2.example:5000/a_b/~sam/c-d.html", "my_nas-2.example:5000/a_b/~sam/c-d.html"],
+      ["https://shop.example/start/Hush%2322/12.ts", "shop.example/start"],
+      ["https://[fe80::1]:8080/a", "[fe80::1]:8080/a"],
+      ["ssh://box.example/home/sam", "box.example/home/sam"],
       ["https://sam:49210387", "Website hidden, as there might be a password in it"],
       ["https://nas.example:49210", "nas.example:49210"],
     ] as const) expect(shownAddress(url)).toBe(shown);
@@ -1386,6 +1427,20 @@ describe("a password never turns up where it shouldn't", () => {
     expect(exportOnePasswordCliScript([login!], { [login!.id]: { action: "bin" } }).script).not.toContain("49210");
     expect(shownAddress("https://nas.example:5000/a/hush/b", "hush")).toBe("nas.example:5000/a");
     expect(shownAddress("https://nas.example:5000/a/hush/b", "nas.example")).toBe("nas.example:5000/a/hush/b");
+    for (const [password, url] of [["Hush/22", "http://tv.example:8080/live/sam/Hush/22/12.ts"], ["Hush:22", "http://tv.example:8080/live/sam/Hush:22/12.ts"], ["Hush-22", "http://tv.example:8080/live/sam/x_Hush-22.ts"], ["Hush#22", "http://tv.example:8080/live/sam/Hush%2322/12.ts"]] as const) {
+      expect(shownAddress(url, password)).toBe("tv.example:8080/live/sam");
+    }
+    const live = ["Hush-22", "Hush-23"].map((password, i) => ({ id: `${i}`, url: `https://tv.example/#/live/sam/${password}`, username: "sam", _secretPassword: password }));
+    expect([...differentEndings(live).values()]).toEqual(["(hidden)", "(hidden)"]);
+    expect([...differentEndings([{ ...live[0]!, url: "https://tv.example/#/live/x%2322" }, live[1]!]).values()]).toEqual(["#(hidden)", "(hidden)"]);
+  });
+
+  test("logins with only something odd after the website different are never put together", async () => {
+    const urls = ["https://nas.example", "https://nas.example;tenant=a", "https://nas.example;tenant=b", "ssh://nas.example%3Ba", "ssh://nas.example%3Bb", "androidapp://com.shop.app?a=1", "androidapp://com.shop.app?a=2"];
+    const items = parseBitwardenJson(bitwarden(urls.map((uri) => ({ uri }))), "a.json").items;
+    expect(items.map((i) => i.canonicalDomain)).toEqual([...urls.slice(0, 5).map(() => "nas.example"), "shop.com", "shop.com"]);
+    expect((await binCopies(items)).bins).toEqual([]);
+    expect(parseBitwardenJson(bitwarden([{ uri: "ssh://caf%C3%A9.example" }]), "a.json").items[0]!.canonicalDomain).toBe("caf\u00e9.example");
   });
 
   test("a name can't add anything to the checklist", async () => {

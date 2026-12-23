@@ -68,7 +68,7 @@ function crc32(data: Uint8Array): number {
  * native Web `DecompressionStream("deflate-raw")`. Stops unpacking once there's
  * more than MOST_TEXT, so a small file can't turn into a huge one.
  */
-async function extractZipEntryText(bytes: Uint8Array, targetFileName: string): Promise<{ text: string | null; error?: string }> {
+async function extractZipEntryText(bytes: Uint8Array, targetFileName: string): Promise<{ text: string | null; size?: number; error?: string }> {
   if (bytes.length < 22) return { text: null, error: "File is too small to be a valid .1pux archive." };
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
@@ -136,14 +136,14 @@ async function extractZipEntryText(bytes: Uint8Array, targetFileName: string): P
       if (payload.byteLength > MOST_TEXT) {
         return { text: null, error: TOO_BIG };
       }
-      return crc32(payload) === checksum ? { text: strict.decode(payload) } : { text: null, error: DAMAGED };
+      return crc32(payload) === checksum ? { text: strict.decode(payload), size: payload.byteLength } : { text: null, error: DAMAGED };
     }
     if (method === 8) {
       const inflated = await inflateRawBounded(payload, MOST_TEXT);
       if (!inflated) {
         return { text: null, error: `The logins inside are damaged, or they come to more than ${MOST_TEXT_MB} MB.` };
       }
-      return crc32(inflated) === checksum ? { text: strict.decode(inflated) } : { text: null, error: DAMAGED };
+      return crc32(inflated) === checksum ? { text: strict.decode(inflated), size: inflated.byteLength } : { text: null, error: DAMAGED };
     }
     return { text: null, error: `Unsupported ZIP compression method (${method}).` };
   }
@@ -175,19 +175,26 @@ function isBlank(v: unknown): boolean {
 
 const PASSWORD_BOX = /pass(?!enger|port)/i;
 const SECRET_BOX = /pwd|psw|kennwort|contrase|clave|senha|wachtwoord|parol|haslo|heslo|salasana|memorable|secret(?!ar)|token|(^|[^a-z])(user|e?mail|login)?(pin|pw|mdp|otp|key)([^a-z]|$)/i;
-/** Asks for something again, or something only that person knows. It's only the username if it looks like an email address. */
-const ASKS_AGAIN = /confirm|verif|repeat|retype|again|answer|question|hint/i;
-
 /** Box names are a few words long. Chrome can need gigabytes to go through a huge one, so what's in it counts as a password. */
 const LONGEST_BOX_NAME = 1000;
-const boxName = (box: Bag) => asStr(box.name).replace(/([a-z])([A-Z])/g, "$1 $2"); // userPin is two words
 const holdsSecret = (box: Bag) =>
-  box.designation === "password" || box.fieldType === "P" || asStr(box.name).length > LONGEST_BOX_NAME || PASSWORD_BOX.test(boxName(box)) || SECRET_BOX.test(boxName(box));
+  box.designation === "password" || box.fieldType === "P" || asStr(box.name).length > LONGEST_BOX_NAME || PASSWORD_BOX.test(asStr(box.name)) || SECRET_BOX.test(asStr(box.name));
+const asksForUser = (box: Bag) => /user|email/i.test(asStr(box.name)) && !holdsSecret(box);
 
-/** Websites give their boxes names like user[password], so a name with "user" in it isn't always the username. */
-function couldBeUsername(box: Bag): boolean {
-  if (!/user|email/i.test(asStr(box.name)) || holdsSecret(box) || !asStr(box.value).trim()) return false;
-  return !ASKS_AGAIN.test(boxName(box)) || extractEmailDomain(asStr(box.value)) !== "";
+/** The words in the names websites give a username box, such as user[login], j_username or ctl00$MainContent$txtEmailAddress. */
+const USERNAME_WORDS = /username|user|email|mail|login|logon|signin|name|identifier|id|account|address|phone|mobile|number|session|form|field|input|text|txt|box|ctl|maincontent|content|placeholder|body|or|os|j/g;
+
+/**
+ * Whether a box 1Password hasn't marked holds the username. Websites give their boxes names like user[password] and
+ * user_pincode, and in any language, so only names made of words for a username count. Any other name has to have an
+ * email address in it, and something to show that it isn't the password.
+ */
+function couldBeUsername(box: Bag, password: string | undefined): boolean {
+  const value = asStr(box.value).trim();
+  if (!value || !asksForUser(box)) return false;
+  const name = asStr(box.name).toLowerCase().replace(/[^a-z\u0080-\uffff]/g, ""); // only the letters
+  if (name.replace(USERNAME_WORDS, "") === "") return true;
+  return extractEmailDomain(value) !== "" && !/\s/.test(value) && (box.fieldType === "E" || password !== undefined);
 }
 
 /** Boxes people type in. The rest are buttons and tick boxes saved from the sign in page. */
@@ -208,7 +215,7 @@ function findExtras(details: Bag | undefined, overview: Bag | undefined, usernam
   for (const box of list(details?.loginFields)) {
     const typed = box.fieldType === undefined || TYPED_BOXES.has(asStr(box.fieldType));
     const value = asStr(box.value);
-    if (typed && value.trim() && value !== username && (value !== password || couldBeUsername(box))) found.add("extra fields");
+    if (typed && value.trim() && value !== username && (value !== password || asksForUser(box))) found.add("extra fields");
     if (typeof box.value !== "string" && !isBlank(box.value)) found.add("extra fields");
   }
   const sections = list(details?.sections);
@@ -245,6 +252,7 @@ function findExtras(details: Bag | undefined, overview: Bag | undefined, usernam
 export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string): Promise<ParseResult> {
   const warnings: string[] = [];
   let jsonText: string | null = null;
+  let textSize: number | undefined;
 
   if (bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b) {
     const extracted = await extractZipEntryText(bytes, "export.data");
@@ -258,6 +266,7 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
       };
     }
     jsonText = extracted.text;
+    textSize = extracted.size;
   } else {
     jsonText = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   }
@@ -344,7 +353,7 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
         const secrets = new Set([password ?? "", ...loginFields.filter(holdsSecret).map((f) => asStr(f.value))].map((text) => text.trim()));
         const username =
           asStr(loginFields.find((f) => f.designation === "username")?.value) ||
-          asStr(loginFields.find((f) => couldBeUsername(f) && !secrets.has(asStr(f.value).trim()))?.value);
+          asStr(loginFields.find((f) => couldBeUsername(f, password) && !secrets.has(asStr(f.value).trim()))?.value);
 
         let totp: string | undefined;
         const sections = Array.isArray(details?.sections) ? (details.sections as unknown[]) : [];
@@ -428,5 +437,6 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
     fileName,
     items,
     warnings,
+    textSize,
   };
 }

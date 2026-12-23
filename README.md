@@ -139,7 +139,7 @@ So you can take a break and come back, your browser remembers the choices you've
 
 Your choices only come back for the same files, so a newer export starts fresh. If you had several open when you binned something, add all of them again before you bin anything else. Until you do, that login goes back to Keep, because the copy you were keeping might be in the missing one. If you carry on without it, you'll need to choose those again.
 
-The files you download are different. A clean `.json` or `.csv` has your passwords in it, because your password manager needs them. The checklist and the 1Password script have names, usernames and websites in them, but no passwords. Some web addresses have a username and password inside them, and that part is left out. The one thing Keytidy can't spot is a password somebody has saved in the wrong place, such as the name, username or website box. So have a look before you share either of them.
+The files you download are different. A clean `.json` or `.csv` has your passwords in it, because your password manager needs them. The checklist and the 1Password script have names, usernames and websites in them, but no passwords. Some web addresses have a username, a password or other details inside them, and those are left out. The one thing Keytidy can't spot is a password somebody has saved in the wrong place, such as the name, username or website box. So have a look before you share either of them.
 
 ## Cleaning up inside 1Password
 

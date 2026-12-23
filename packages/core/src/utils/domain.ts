@@ -56,6 +56,8 @@ const JUNK_PATH_PATTERNS: { re: RegExp; reason: string }[] = [
 
 /** How password managers write down a phone app instead of a website. */
 const APP_ADDRESS = /^(android|androidapp|iosapp):\/\//i;
+/** An app's own key, as in android://key==@com.shop.app. */
+const APP_KEY = /^[\w-]{1,200}={0,2}@/;
 
 export function isIpHost(host: string): boolean {
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return true;
@@ -106,6 +108,21 @@ export const AT = /@|%40|\uff20/i;
 const ANOTHER_WAY = /%3a|\uff1a|%40|\uff20/i;
 /** A website, with a port or without. */
 const PLAIN_WEBSITE = /^([^:]*|\[[\da-f:.%]*\])(:\d*)?$/i;
+/** The letters a website's name is made of. The first one that isn't is where the name ends, as in nas.example;password=x. */
+const NAME_ENDS = /[^\p{L}\p{M}\p{N}\p{So}\u200d._*-]/u;
+/** The same for something typed in without https://, which could be the name of a shop. */
+const WORDS_END = /[^\p{L}\p{M}\p{N}\p{So}\u200d._*'()!+&, -]/u;
+/** And for the page, as in /login/start. */
+const PAGE_ENDS = /[^\p{L}\p{M}\p{N}._~@/\\-]/u;
+/** What a username and a password in front of an @ can have in them, once a browser has written the rest as codes. */
+const NOT_IN_USER = /[^\p{L}\p{M}\p{N}._%-]|%(?!40)/iu;
+const NOT_IN_PASSWORD = /[^\p{L}\p{M}\p{N}._~+%!*'()$-]|%3[ad]/iu;
+/** nas.example;password=P@ss has an @ in it too, but what's after that one is more of the password. */
+function isSignIn(text: string): boolean {
+  const [user, password] = cutAt(text.slice(0, -1), text.indexOf(":"));
+  return !NOT_IN_USER.test(user) && !NOT_IN_PASSWORD.test(password.slice(1));
+}
+const cutAt = (text: string, at: number): [string, string] => (at < 0 ? [text, ""] : [text.slice(0, at), text.slice(at)]);
 
 /**
  * An address in the parts the page needs. Some have a username and password in front of the website, as in
@@ -134,33 +151,67 @@ function takeApart(rawUrl: string): { signIn: string; short: string; ending: str
       return hidden; // sam:P@ssword could be a password with no website at all
     } else if (colon >= 0 && (page < 0 || colon < page) && AT.test(text.slice(Math.max(colon, name.length)))) {
       // Some still read as one, so https://sam:P@ss#1@nas.example looks like a website called ss
-      return { signIn: text, short: start > 0 ? "" : tidy(name.replace(/:\d*$/, "")), ending: "" };
+      return { signIn: text, short: start > 0 ? "" : tidy(name.slice(0, plainPart(name, scheme, false)).replace(/:\d*$/, "")), ending: "" };
     }
+    if (start > 0 && !isSignIn(text.slice(0, start))) return hidden;
   }
   const rest = text.slice(start);
-  const at = isAppAddress(url) ? rest.search(/[?#]/) : endingFrom(rest, Math.max(0, name.length - start));
-  const [front, ending] = at < 0 ? [rest, ""] : [rest.slice(0, at), rest.slice(at)];
-  return { signIn: text.slice(0, start), short: tidy(front), ending };
+  const at = plainPart(rest, scheme, isAppAddress(url));
+  const short = tidy(rest.slice(0, at)).trim();
+  // With nothing in it that looks like a website, there's no telling what it is
+  if (rest && !short) return { signIn: text, short: "", ending: "" };
+  return { signIn: text.slice(0, start), short, ending: rest.slice(at) };
 }
 
-/** Where the extra details start, as in /login?user=sam, /login;user=sam or /login/user=sam. */
-function endingFrom(text: string, page: number): number {
-  const after = text.slice(page).search(/[?#;=]/);
-  if (after < 0) return -1;
-  const at = page + after;
-  return text[at] === "=" ? Math.max(page, text.lastIndexOf("/", at)) : at;
+const upTo = (text: string, from: number, end: RegExp): number => {
+  const more = text.slice(from).search(end);
+  return more < 0 ? text.length : from + more;
+};
+
+/**
+ * How much of an address is only a website and a page. The rest is details, as in /login?user=sam, /login;user=sam or
+ * /login/user=sam, and there could be a password in those. So this goes by what a website and a page look like, and
+ * anything else is where they stop.
+ */
+function plainPart(text: string, scheme: string, app: boolean): number {
+  const words = !scheme && !/^([/\\]|[^\s.]{1,253}\.[^\s.])/.test(text); // nas.example is a website, and Marks & Spencer isn't
+  let at = /^[/\\]*/.exec(text)![0].length;
+  if (app) at += APP_KEY.exec(text.slice(at))?.[0].length ?? 0;
+  const start = at;
+  at += /^\[[\da-f:.%]*\]/i.exec(text.slice(at))?.[0].length ?? 0;
+  if (at === start) at = upTo(text, at, words ? WORDS_END : NAME_ENDS);
+  if (!scheme && text[at] === "=") at = Math.max(start, ...[" ", "&", ","].map((gap) => text.lastIndexOf(gap, at))); // Server=nas.example
+  at += /^:\d*/.exec(text.slice(at, at + LONGEST_HOST))?.[0].length ?? 0;
+  if (at === text.length || !/[/\\]/.test(text[at]!)) return at;
+  const end = upTo(text, at, PAGE_ENDS);
+  if (end === text.length || /[?#;]/.test(text[end]!)) return end;
+  return Math.max(at, text.lastIndexOf("/", end), text.lastIndexOf("\\", end)); // /start/user=sam stops at /start
 }
 
-export function extractHost(rawUrl: string, parsed = readUrl(rawUrl)): string {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return "";
-  if (APP_ADDRESS.test(trimmed)) {
-    // android://key@uk.co.shop.app becomes app.shop.co.uk, so it groups with the shop's website
-    const name = trimmed.replace(APP_ADDRESS, "").split("/")[0]!.split("@").pop() ?? "";
-    return (name.length > LONGEST_HOST ? name : name.split(".").filter(Boolean).reverse().join(".")).toLowerCase();
-  }
+/** The website in an address, with anything that's been put on the end of its name. */
+function wholeHost(rawUrl: string, parsed: URL | null): string {
+  const url = rawUrl.trim();
+  if (isAppAddress(url)) return url.replace(APP_ADDRESS, "").replace(APP_KEY, "").split("/")[0]!;
   if (parsed) return parsed.hostname.toLowerCase().replace(/\.$/, "");
-  return /^[^/\\]*/.exec(takeApart(trimmed).short)![0].replace(/:\d+$/, "").toLowerCase();
+  return /^[^/\\]*/.exec(takeApart(url).short)![0].replace(/:\d+$/, "").toLowerCase();
+}
+
+/** The website in an address, such as shop.example, and nothing else that's in there. */
+export function extractHost(rawUrl: string, parsed = readUrl(rawUrl)): string {
+  let host = wholeHost(rawUrl, parsed);
+  if (isIpHost(host)) return host;
+  if (isAppAddress(rawUrl)) {
+    host = host.slice(0, upTo(host, 0, NAME_ENDS));
+    // android://key@uk.co.shop.app becomes app.shop.co.uk, so it groups with the shop's website
+    return (host.length > LONGEST_HOST ? host : host.split(".").filter(Boolean).reverse().join(".")).toLowerCase();
+  }
+  if (!parsed) return host;
+  try {
+    host = decodeURIComponent(host); // on ssh:// and the like, some of it can be written in codes such as %3B
+  } catch {
+    // then it stops at the first %
+  }
+  return host.slice(0, upTo(host, 0, NAME_ENDS));
 }
 
 // A Map, because a plain object also answers to names it was never given, such as "constructor"
@@ -198,10 +249,10 @@ const SIGN_IN_PREFIXES = new Set(["www", "m", "mobile", "login", "signin", "sign
  */
 export function sameLoginHost(rawUrl: string, parsed = readUrl(rawUrl)): string {
   const url = rawUrl.trim();
-  const host = extractHost(url, parsed);
+  const host = wholeHost(url, parsed); // all of it, because two that only start the same could be different logins
   if (!host) return "";
   const app = APP_ADDRESS.exec(url);
-  if (app) return `${app[1]!.toLowerCase()}:${host}`;
+  if (app) return `${app[1]!.toLowerCase()}:${host.toLowerCase()}`;
   const site = siteOf(host);
   let name = host;
   while (name.length > site.length && SIGN_IN_PREFIXES.has(name.slice(0, name.indexOf(".")))) name = name.slice(name.indexOf(".") + 1);
@@ -279,9 +330,16 @@ export const clip = (text: string, most = MOST_SHOWN): string => (text.length > 
 export function shownAddress(url: string, password?: string): string {
   const { signIn, short } = takeApart(url);
   if (signIn && !short) return "Website hidden, as there might be a password in it";
-  const parts = short.split(/([/\\:])/, 2 * MOST_SHOWN); // more than there's room for, as Chrome needs gigabytes for millions
-  const at = password ? parts.indexOf(password, 1) : -1;
-  return clip(at < 0 ? short : parts.slice(0, at - 1).join(""));
+  const website = /^(\[[^\]]*\]|[^/\\:]*)/.exec(short)![0].length;
+  let at = placeOf(password, short, website);
+  if (at < 0) return clip(short);
+  while (at > website && !/[/\\:]/.test(short[at]!)) at--;
+  return clip(short.slice(0, at));
+}
+
+/** Where a login's own password is in the text, or -1. It only looks as far as there's room to show. */
+function placeOf(password: string | undefined, text: string, from = 0): number {
+  return password ? text.slice(0, 2 * MOST_SHOWN).indexOf(password.slice(0, MOST_SHOWN), from) : -1;
 }
 
 const SECRET_NAME = /token|code|key|secret|reset|otp|pass|pwd|sig|auth|session|sid|ticket|hash|nonce|state|verif|confirm|invite/i;
@@ -294,17 +352,17 @@ const SAYS_WHICH = /^(tenant|realm|team|org|organi[sz]ation|company|site|shop|st
 export const HIDDEN_SIGN_IN = "(a username or password, hidden)";
 
 /** What shownAddress leaves off, with everything swapped for the word hidden unless it's sure to be fine to show. */
-export function addressEnding(url: string): string {
+export function addressEnding(url: string, password?: string): string {
   const { signIn, short, ending: all } = takeApart(url);
   if (signIn) return HIDDEN_SIGN_IN;
   if (clip(short) !== short) return "(too long to show)";
-  if (COLON.test(all) && AT.test(all)) return "(hidden)";
+  if ((COLON.test(all) && AT.test(all)) || placeOf(password, all) >= 0) return "(hidden)";
   const ending = all.replace(/[^?#&;]+/g, (part) => {
     const slash = part.startsWith("/") ? "/" : "";
     const equals = part.indexOf("=");
     const name = part.slice(slash.length, Math.max(equals, 0));
     const value = part.slice(equals + 1);
-    const safe = !value.split("/").some(looksSecret) && !COLON.test(value) && !AT.test(value);
+    const safe = !value.split("/").some(looksSecret) && !COLON.test(value) && !PAGE_ENDS.test(value) && !AT.test(value);
     if (safe && (equals < 0 ? slash && !SECRET_NAME.test(part) : SAYS_WHICH.test(name))) return part;
     return `${slash && equals >= 0 ? slash : ""}${value && /^[a-z][\w.-]{0,30}$/i.test(name) ? `${name}=` : ""}(hidden)`;
   });
@@ -315,7 +373,7 @@ export function addressEnding(url: string): string {
  * Logins that would look the same on screen but have different addresses, with what's on the end of each one.
  * Without this, /login?tenant=a and /login?tenant=b look like copies, and somebody could bin one they need.
  */
-export function differentEndings(items: { id: string; url: string; username: string }[]): Map<string, string> {
+export function differentEndings(items: { id: string; url: string; username: string; _secretPassword?: string }[]): Map<string, string> {
   const alike = new Map<string, { item: (typeof items)[number]; rest: string }[]>();
   for (const item of items) {
     const { signIn, short, ending } = takeApart(item.url);
@@ -329,7 +387,7 @@ export function differentEndings(items: { id: string; url: string; username: str
   for (const group of alike.values()) {
     if (group.length < 2) continue;
     if (new Set(group.map(({ rest }) => rest)).size < 2) continue;
-    for (const { item } of group) endings.set(item.id, addressEnding(item.url));
+    for (const { item } of group) endings.set(item.id, addressEnding(item.url, item._secretPassword));
   }
   return endings;
 }

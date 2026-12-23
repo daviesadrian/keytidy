@@ -1,10 +1,12 @@
+/** These go for one file, and for all the ones that are open together. */
+
 /** More than anybody has, but few enough that the page can sort them without freezing. */
 export const MOST_LOGINS = 20_000;
 export const MOST_ADDRESSES = 40_000;
 export const MOST_COLUMNS = 500;
 /** How many boxes a file can have, filled in or not. Safari can need 500 bytes for each one, and 20,000 real logins have under 1.4 million. */
 export const MOST_BOXES = 1_500_000;
-/** How much text one export can hold. That's about 20,000 ordinary logins. */
+/** How much text there can be. That's about 20,000 ordinary logins. */
 export const MOST_TEXT_MB = 25;
 export const MOST_TEXT = MOST_TEXT_MB * 1024 * 1024;
 /** One folder can hold every login, so a very long name would be read thousands of times over. */

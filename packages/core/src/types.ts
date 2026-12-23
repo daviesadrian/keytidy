@@ -117,6 +117,8 @@ export interface ParseResult {
   warnings: string[];
   /** Tells one file from another, so a newer export is never mixed up with an old one. Made from its name and everything in it. */
   fileKey?: string;
+  /** How much text was in it, once it was unpacked. */
+  textSize?: number;
   /** Shared collections from an organisation's Bitwarden export, kept as they are. */
   bitwardenCollections?: Record<string, unknown>[];
   bitwardenFolders?: { id: string; name: string }[];

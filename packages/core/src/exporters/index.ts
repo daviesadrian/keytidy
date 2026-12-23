@@ -301,7 +301,7 @@ const websiteIn = once((item: VaultItem): string | null => {
   if (end >= 0 && (app || /[:@]/.test(name)) && AT.test(rest.slice(end))) return null;
   const website = name.slice(name.lastIndexOf("@") + 1);
   if (website.length > LONGEST_WEBSITE) return null;
-  if (!/^([^: ]+|\[[\da-f:.]*\])(:\d+)?$/i.test(website) || /^(https?|ftp|wss?|file)(:\d+)?$/i.test(website)) return null;
+  if (!/^([\p{L}\p{M}\p{N}\p{So}\u200d._*-]+|\[[\da-f:.]*\])(:\d+)?$/iu.test(website) || /^(https?|ftp|wss?|file)(:\d+)?$/i.test(website)) return null;
   if (getCanonicalDomain(item.url) === "" || extractHost(app + website) !== extractHost(item.url)) return null;
   if (item._secretPassword && website.endsWith(`:${item._secretPassword}`)) return null; // sam:4921 looks like a port
   return (app + website).replace(/[A-Z]/g, (ch) => ch.toLowerCase());

@@ -16,6 +16,7 @@ import {
   type ClassificationResult,
   type ClassifiedItem,
   type DecisionRecord,
+  type OpenFiles,
   type ParseResult,
   type TriageAction,
   type TriageTab,
@@ -109,6 +110,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
   const inUse = useRef(standaloneOffline); // on a website, the shortcuts wait until somebody has touched the board
   const movedByKey = useRef(false);
   const fileKeys = useRef(new Set<string>()); // kept outside of state, so two drops at once can't add the same file twice
+  const sizes = useRef<OpenFiles>(new Map()); // how big each one is, because there's a limit for all of them together
 
   useEffect(() => {
     if (standaloneOffline) return;
@@ -328,7 +330,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
   const handleFiles = async (files: FileList | File[]) => {
     if (!files || files.length === 0) return;
     try {
-      const results = await parseBrowserFiles(files);
+      const results = await parseBrowserFiles(files, sizes.current);
       const fresh: ParseResult[] = [];
       const addedWarnings: string[] = [];
       const seen = fileKeys.current;
@@ -388,6 +390,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
     setSureToClear(false);
     setShowGuide(true);
     fileKeys.current.clear();
+    sizes.current.clear();
     setLocalItems([]);
     setLoadedFiles([]);
     setWarnings([]);

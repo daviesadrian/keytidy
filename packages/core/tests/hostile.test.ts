@@ -10,6 +10,7 @@ import {
   exportCloseFirstChecklistHtml,
   exportOnePasswordCliScript,
   keyOf,
+  parseBrowserFiles,
   parseVaultFile,
   planCopyBins,
   planJunkBins,
@@ -18,6 +19,7 @@ import {
   splitAddresses,
   whatIsLeftOut,
   withoutRepeats,
+  type OpenFiles,
   type VaultItem,
 } from "../src/index";
 
@@ -448,6 +450,31 @@ describe("a nasty file can't freeze the page", () => {
     expect(warnings[0]!.length).toBeLessThan(300);
   });
 
+  test("files that are fine on their own are left out once there's too much open", async () => {
+    const file = (name: string, text: string) => new File([text], name);
+    const csv = (rows: number, letters = 2, from = 0) => `${HEAD}${list(rows, (i) => `a,x,s${from + i},${"p".repeat(letters)},\n`).join("")}`;
+    const open: OpenFiles = new Map();
+    const add = async (...files: File[]) => (await parseBrowserFiles(files, open)).map((r) => [r.items.length, r.warnings.join().includes("the other files you have open")]);
+    expect(await add(file("a.csv", csv(12_000)), file("b.csv", csv(12_000, 3)), file("c.csv", csv(8000, 4)))).toEqual([[12_000, false], [0, true], [8000, false]]);
+    expect(await add(file("again.csv", csv(12_000)), file("d.csv", csv(1)))).toEqual([[12_000, false], [0, true]]); // the page says it's already open
+
+    open.clear();
+    expect(await add(file("a.csv", csv(1, 15 * LONG)), file("b.csv", csv(1, 12 * LONG)), file("c.csv", csv(1, 8 * LONG)))).toEqual([[1, false], [0, true], [1, false]]);
+    open.clear();
+    const cards = (n: number, name: string) => file(name, JSON.stringify({ encrypted: false, folders: [], items: list(n, (i) => ({ id: `${name}${i}`, type: 3, name: "Card" })) }));
+    expect(await add(cards(15_000, "a.json"), cards(15_000, "b.json"), cards(5000, "c.json"))).toEqual([[0, false], [0, true], [0, false]]);
+    open.clear();
+    const addresses = (name: string) => file(name, JSON.stringify({ encrypted: false, folders: [], items: [{ id: name, type: 1, name, login: { uris: list(25_000, (i) => ({ uri: `https://s${i}.example` })), username: "sam", password: name } }] }));
+    expect(await add(addresses("a.json"), addresses("b.json"))).toEqual([[1, false], [0, true]]);
+    open.clear();
+    const zipped = JSON.parse(onePassword(1, () => "u"));
+    zipped.accounts[0].vaults[0].items[0].details.notesPlain = "n".repeat(20 * LONG);
+    const inside = new TextEncoder().encode(JSON.stringify(zipped));
+    const small = new File([new Uint8Array(onePux(deflateRawSync(inside), inside.length, crc32(inside)))], "a.1pux");
+    expect(small.size).toBeLessThan(LONG);
+    expect(await add(small, file("b.csv", csv(1, 6 * LONG)))).toEqual([[1, false], [0, true]]); // it's what's inside that counts
+  });
+
   test("showing a web address only looks at as much of it as there's room for", async () => {
     const url = `https://shop.example/${"\\".repeat(20_000_000)}`; // split all the way along, this took Chrome past 2 GB
     await step("show it twenty times", () => list(20, () => shownAddress(url, "pw")));
@@ -475,8 +502,8 @@ describe("a nasty file can't freeze the page", () => {
       file.accounts[0].vaults[0].items[0].details = { loginFields: [{ name, fieldType: "T", value: "sam" }] };
       return (await load("a.1pux", JSON.stringify(file))).items[0]!;
     };
-    expect(await username(`user${"aA".repeat(400)}`)).toMatchObject({ username: "sam" });
-    const { username: none, _extras } = await username(`user${"aA".repeat(500)}`);
+    expect(await username("user".repeat(250))).toMatchObject({ username: "sam" });
+    const { username: none, _extras } = await username("user".repeat(251));
     expect([none, _extras]).toEqual(["", ["extra fields"]]);
   });
 
