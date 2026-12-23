@@ -459,6 +459,7 @@ describe("a nasty file can't freeze the page", () => {
     await step("read it a hundred times", () => list(100, () => readUrl(url)));
     expect(readUrl(url)).toBeNull();
     expect(readUrl(`https://shop.example/${"a\t".repeat(10_000)}`)?.hostname).toBe("shop.example");
+    for (const gap of ["\t", "/", "\\"]) expect(readUrl(`https://${gap.repeat(10_000)}shop.example/`)).toBeNull();
   });
 
   test("the checklist cuts long names short, the way the page does", async () => {
