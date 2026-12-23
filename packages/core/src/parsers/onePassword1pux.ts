@@ -173,11 +173,20 @@ function isBlank(v: unknown): boolean {
   return typeof v === "object" && Object.values(v).every(isBlank);
 }
 
+const PASSWORD_BOX = /pass(?!enger|port)/i;
+const SECRET_BOX = /pwd|psw|kennwort|contrase|clave|senha|wachtwoord|parol|haslo|heslo|salasana|memorable|secret(?!ar)|token|verif|(^|[^a-z])(user|e?mail|login)?(pin|pw|mdp|otp|key)([^a-z]|$)/i;
+/** Asks for something again, or something only that person knows. It's only the username if it looks like an email address. */
+const ASKS_AGAIN = /confirm|repeat|retype|again|answer|question|hint/i;
+
+const boxName = (box: Bag) => asStr(box.name).replace(/([a-z])([A-Z])/g, "$1 $2"); // userPin is two words
+const holdsSecret = (box: Bag) =>
+  box.designation === "password" || box.fieldType === "P" || PASSWORD_BOX.test(boxName(box)) || SECRET_BOX.test(boxName(box));
+
 /** Websites give their boxes names like user[password], so a name with "user" in it isn't always the username. */
-const holdsSecret = (box: Bag): boolean => {
-  const name = asStr(box.name).replace(/([a-z])([A-Z])/g, "$1 $2"); // userPin is two words
-  return box.designation === "password" || box.fieldType === "P" || /pass|pwd|secret|token|verif|(^|[^a-z])(pin|pw|otp)([^a-z]|$)/i.test(name);
-};
+function couldBeUsername(box: Bag): boolean {
+  if (!/user|email/i.test(asStr(box.name)) || holdsSecret(box) || !asStr(box.value).trim()) return false;
+  return !ASKS_AGAIN.test(boxName(box)) || extractEmailDomain(asStr(box.value)) !== "";
+}
 
 /** Boxes people type in. The rest are buttons and tick boxes saved from the sign in page. */
 const TYPED_BOXES = new Set(["T", "E", "U", "N", "P", "A", "TEL"]);
@@ -197,8 +206,11 @@ function findExtras(details: Bag | undefined, overview: Bag | undefined, usernam
   for (const box of list(details?.loginFields)) {
     const typed = box.fieldType === undefined || TYPED_BOXES.has(asStr(box.fieldType));
     const value = asStr(box.value);
-    if (typed && value.trim() && value !== username && value !== password) found.add("extra fields");
+    if (typed && value.trim() && value !== username && (value !== password || couldBeUsername(box))) found.add("extra fields");
+    if (typeof box.value !== "string" && !isBlank(box.value)) found.add("extra fields");
   }
+  for (const many of [details?.loginFields, details?.sections]) if (!Array.isArray(many) && !isBlank(many)) found.add("extra details");
+  for (const text of [details?.notesPlain, overview?.title, overview?.url]) if (typeof text !== "string" && !isBlank(text)) found.add("extra details");
 
   let codes = 0;
   for (const section of list(details?.sections)) {
@@ -208,7 +220,7 @@ function findExtras(details: Bag | undefined, overview: Bag | undefined, usernam
         if (isBlank(held)) continue;
         if (kind === "file") found.add("attachments");
         // The first 2FA code is carried over. A second one isn't.
-        else if (kind !== "totp") found.add("extra fields");
+        else if (kind !== "totp" || typeof held !== "string") found.add("extra fields");
         else if (++codes > 1) found.add("another 2FA code");
       }
     }
@@ -316,13 +328,14 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
           ? (details.loginFields as Record<string, unknown>[]).filter((f) => f && typeof f === "object")
           : [];
 
-        const username =
-          asStr(loginFields.find((f) => f.designation === "username")?.value) ||
-          asStr(loginFields.find((f) => /user|email/i.test(asStr(f.name)) && !holdsSecret(f) && asStr(f.value).trim())?.value);
         const rawPw =
           loginFields.find((f) => f.designation === "password")?.value ??
-          loginFields.find((f) => /pass/i.test(asStr(f.name)))?.value;
+          loginFields.find((f) => PASSWORD_BOX.test(asStr(f.name)))?.value;
         const password = typeof rawPw === "string" && rawPw !== "" ? rawPw : undefined;
+        const secrets = new Set([password ?? "", ...loginFields.filter(holdsSecret).map((f) => asStr(f.value))].map((text) => text.trim()));
+        const username =
+          asStr(loginFields.find((f) => f.designation === "username")?.value) ||
+          asStr(loginFields.find((f) => couldBeUsername(f) && !secrets.has(asStr(f.value).trim()))?.value);
 
         let totp: string | undefined;
         const sections = Array.isArray(details?.sections) ? (details.sections as unknown[]) : [];

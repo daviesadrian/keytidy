@@ -528,6 +528,15 @@ describe("logins that would look the same on screen", () => {
       ["https://x.example/r?u=4f9a77c21be0", "?u=(hidden)"],
       ["https://x.example/#/reset/abc", "#(hidden)"],
       ["https://x.example/?team=north&code=1234", "?team=north&code=(hidden)"],
+      ["https://x.example/a.cgi?loginuse=admin&loginpas=abc", "?loginuse=(hidden)&loginpas=(hidden)"],
+      ["https://x.example/a;user=sam;pin=1", ";user=(hidden);pin=(hidden)"],
+      ["https://x.example/a/pin=1", "/pin=(hidden)"],
+      ["https://x.example/a?abc=", "?(hidden)"],
+      ["https://x.example/a?abc", "?(hidden)"],
+      ["https://x.example/a?team=sam:abc", "?team=(hidden)"],
+      ["https://x.example/a?team=sam@abc", "?team=(hidden)"],
+      ["https://x.example/a?abc=sam:abc@y", "(hidden)"],
+      ["https://x.example/#/north", "#/north"],
       ["https://x.example/?averyveryverylongcodewithnonumbersinit", "?(hidden)"],
     ] as const) expect(addressEnding(url)).toBe(shown);
     expect(differentEndings([login("a", "https://x.example/r?token=abc"), login("b", "https://x.example/r?token=def")]).size).toBe(2);

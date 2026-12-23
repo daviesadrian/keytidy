@@ -548,6 +548,12 @@ describe("files from other apps", () => {
     expect(await extras({ overview: { url: "https://other.example" } })).toEqual(["more addresses"]);
     expect(await extras({ details: { ...opLogin().details, documentAttributes: { fileName: "a.pdf" } } })).toEqual(["attachments"]);
     expect(await extras({ details: { ...opLogin().details, passkey: { privateKey: "x" } } })).toEqual(["passkey"]);
+    // Anything that isn't text can't be read, so it's pointed out
+    expect(await extras(signIn({ designation: "username", value: 1234 }))).toEqual(["extra fields"]);
+    expect(await extras(box({ totp: 1234 }))).toEqual(["extra fields"]);
+    expect(await extras({ details: { ...opLogin().details, notesPlain: 1234 } })).toEqual(["extra details"]);
+    expect(await extras({ overview: { title: "Shop", url: 1234 } })).toEqual(["extra details"]);
+    expect(await extras({ details: { loginFields: { name: "username", value: "sam" } } } as never)).toEqual(["extra details"]);
   });
 });
 
@@ -566,9 +572,9 @@ describe("clean files", () => {
 
   test("a new folder never takes the id of one that's already in the file", () => {
     const items = parseBitwardenJson(bitwarden([{}, {}]), "a.json").items;
-    const id = "kt-folder-108d5398ff62d47d1caf4906f6beb0c94";
-    const had = [{ id, name: "Home" }, { id: "f2", name: "Clubs" }];
     const moves = Object.fromEntries(items.map((i, n) => [i.id, { action: "move" as const, targetVault: n ? "Work" : "WORK " }]));
+    const id: string = JSON.parse(exportBitwardenJson(items, moves).json).folders[0].id; // the one it would get
+    const had = [{ id, name: "Home" }, { id: "f2", name: "Clubs" }];
     const out = JSON.parse(exportBitwardenJson(items, moves, had).json);
     expect(out.folders.slice(0, 2)).toEqual(had);
     expect(out.folders).toHaveLength(3);
@@ -1065,19 +1071,57 @@ describe("the 1Password script, run for real against a stand-in", () => {
       expect(await binOlder([{ ...now, uuid: before.uuid }, { ...before, uuid: now.uuid }])).toEqual([]);
     });
 
+    test.each([
+      ["a website called what 1Password calls something else", "https://old-forum.example/", "https://bank.example/login"],
+      ["a website that 1Password doesn't have", "https://old-forum.example/", null],
+      ["a backslash", "https://old-forum.example\\@bank.example", "https://bank.example/login"],
+      ["a backslash and more", `https://old-forum.example\\${"a".repeat(300)}@bank.example`, "https://bank.example/login"],
+      ["a backslash in another kind of address", "ssh://old-forum.example\\@bank.example", "https://old-forum.example/"],
+      ["a phone app", "android://old-forum.example@bank.example", "https://bank.example/login"],
+      ["a phone app, the other way round", "https://bank.example", "android://key@bank.example/"],
+      ["a port and an @", "https://old-forum.example:443/@x", null],
+      ["two with a port and an @", "https://old-forum.example:443/@x", "https://bank.example:443/@y"],
+      ["extra slashes", "https:///old-forum.example/", null],
+      ["extra backslashes", "https:\\\\old-forum.example/", null],
+      ["nothing but the start of an address", "https://", null],
+      ["nothing but the end of one", "?old-forum.example", null],
+      ["no address, when 1Password's has a port and an @", "", "https://bank.example:443/@y"],
+      ["no address, when 1Password's makes no sense", "", "https://bank.example:x/"],
+      ["two that make no sense", "https://sam:x/1@old-forum.example", "https://sam:x/1@bank.example"],
+    ])("an address can't be made to pass for another one with %s", async (_, inFile, held) => {
+      const live: Live = { ...shop("bank"), ...(held === null ? { urls: undefined } : at(held)) };
+      for (const action of ["bin", "move"] as const) {
+        const { script } = await planFor([{ ...login("bank", "Shop"), overview: { title: "Shop", url: inFile } }], action);
+        expect(changes(run(["--apply"], "Old Work", script, [live]).calls)).toEqual([]);
+      }
+    });
+
+    test("a login it relies on isn't counted when there's no telling which website it's for", async () => {
+      const when = { updatedAt: 1_700_000_000 };
+      const same = (id: string, url: string) => ({ ...login(id, "Shop"), ...when, details: login("a", "").details, overview: { title: "Shop", url } });
+      const { archiveCount, leftOut } = await planFor([same("gone", "https://nas.example:5000/"), same("kept", "https://nas.example:5000/@sam")], "bin");
+      expect(archiveCount).toBe(0);
+      expect(leftOut.join()).toContain("no telling which website");
+    });
+
     test("the website matches however the address is written, and only the website goes in the script", async () => {
+      const unclear = [
+        "file:///Users/hush", "https://sam:hush#2@shop.example/", "https://sam:hush/2@shop.example/", "https://sam:hush?2@shop.example/", "sam:hush@nas:99999",
+        "https://sam:12345#hush@nas.example/", "https://sam:hush@shop.example/@sam", "https://sam:hu@sh/hush@shop.example/", "https://sam:hush", "sam:hush", "sam:hush%40nas.example",
+        "https://sam:hush%40nas.example/", "https://sam%3Ahush%40nas.example/", "https://nas:5000/sam@shop.example", "https:/sam:hush@shop.example/", "https:sam:hush@shop.example",
+        "https://shop.example\t/a\nb", "mailto:sam@shop.example", "https://[fe80::1%25en0]/", "?hush",
+      ];
       const addresses = [
         "https://Shop.Example/Path?token=hush#hush", "HTTP://shop.example:8080", "https://hush:hush@shop.example/", "shop.example/login?hush", "", "http://caffè.example/é",
-        "https://例え.jp/?q=hush", "//shop.example/a", "file:///Users/hush", "android://hush@com.shop.app/", "https://shop.example\\@other.example/", "https://a\"b'c$(touch pwned)`d.example/",
-        "https://sam:hush#2@shop.example/", "https://sam:hush/2@shop.example/", "https://sam:hush?2@shop.example/", "sam:hush@nas:99999", "https://sam:12345#hush@nas.example/",
-      "https://sam:hush@a b.example/", "https://sam:hush@shop.example/@sam", "https://sam:hu@sh/hush@shop.example/", "https://sam:hush", "https://[::1]:8080/hush", "https://[fe80::1%25en0]/",
-      "https://nas:5000/sam@shop.example", "https://shop.example/@sam", "https:///sam:hush@shop.example/", "https:/sam:hush@shop.example/", "https:sam:hush@shop.example",
-      "https://shop.example\t/a\nb", "https://\u202Eflipped.example\u200F/", "https://a b.example/ c", "mailto:sam@shop.example", "https://<shop>&co.example/", "?hush",
+        "https://例え.jp/?q=hush", "//shop.example/a", "android://hush@com.shop.app/", "https://shop.example\\@other.example/", "https://a\"b'c$(touch pwned)`d.example/",
+        "https://sam:hush@a b.example/", "https://[::1]:8080/hush", "https://shop.example/@sam", "https:///sam:hush@shop.example/", "https://CORP\\sam:hush@shop.example/",
+        "https://\u202Eflipped.example\u200F/", "https://a b.example/ c", "https://<shop>&co.example/", "https://Straße.example./", "My Shop", "https:\\\\shop.example\\a",
       ];
-      const held = addresses.map((url, i) => ({ ...login(`id${i}`, "Shop"), overview: { title: "Shop", url } }));
+      const held = [...addresses, ...unclear].map((url, i) => ({ ...login(`id${i}`, "Shop"), overview: { title: "Shop", url } }));
       const all = (await load("a.1pux", onePassword(held))).items;
-      const { script } = exportOnePasswordCliScript(all, Object.fromEntries(all.map((i) => [i.id, { action: "move" as const, targetVault: "Old Work" }])));
+      const { script, leftOut } = exportOnePasswordCliScript(all, Object.fromEntries(all.map((i) => [i.id, { action: "move" as const, targetVault: "Old Work" }])));
       expect(script).not.toContain("hush");
+      expect(leftOut).toEqual([expect.stringContaining(`Left out ${unclear.length}, because there's no telling which website`)]);
       const live = addresses.map((href, i): Live => ({ ...shop(`id${i}`), ...(href ? at(href, "https://second.example") : { urls: undefined }) }));
       const urls = (one: Live) => one.urls as { href: string }[] | undefined;
       const lastIsMain = live.map((one) => ({ ...one, urls: urls(one) && [...urls(one)!].reverse() }));
@@ -1193,7 +1237,7 @@ describe("a password never turns up where it shouldn't", () => {
     (await load("a.1pux", onePassword([{ uuid: "u1", categoryUuid: "001", updatedAt: 1_700_000_000, overview, details: { loginFields } }]))).items;
 
   test("a password box with user or email in its name isn't the username", async () => {
-    for (const name of ["user[password]", "user_password", "email_password", "userpass", "username_password", "user_pwd", "userPin", "user_pin", "user[otp]", "Email passcode", "user"]) {
+    for (const name of ["user[password]", "user_password", "email_password", "userpass", "username_password", "user_pwd", "userPin", "user_pin", "user[otp]", "Email passcode", "userpw", "userpin", "emailpw", "usermdp", "user_kennwort", "user_psw", "user_key", "user_confirm", "user[confirm]", "userAnswer", "user_hint", "user[clave]", "user_memorable_word", "user"]) {
       const box = { name, designation: "password", fieldType: "P", value: SECRET };
       const marked = name === "user";
       for (const boxes of [[box], [{ designation: "username", name: "user", value: "" }, box], ...(marked ? [] : [[{ name, value: SECRET }]])]) {
@@ -1204,7 +1248,27 @@ describe("a password never turns up where it shouldn't", () => {
     }
   });
 
+  test("the password isn't taken for the username, whatever its box is called", async () => {
+    const password = { name: "pw", designation: "password", fieldType: "P", value: SECRET };
+    for (const name of ["user_confirm", "user_code", "username", "email", "user_x", "confirm_email"]) {
+      for (const value of [SECRET, ` ${SECRET} `]) {
+        const items = await holding([password, { name, fieldType: "T", value }]);
+        expect([name, items[0]!.username]).toEqual([name, ""]);
+        expect(await seen(items)).not.toContain("hush");
+      }
+    }
+    // It could be a username that's the same as the password, so somebody has to be told
+    expect((await holding([password, { name: "username", fieldType: "T", value: SECRET }]))[0]!._extras).toEqual(["extra fields"]);
+    const spare = await holding([password, { name: "new", fieldType: "P", value: "Another-hush" }, { name: "user_new", fieldType: "T", value: "Another-hush" }]);
+    expect(spare[0]!.username).toBe("");
+  });
+
   test("the username is still found when nothing says which box it is", async () => {
+    for (const name of ["passenger_email", "secretary_email", "passport_user", "confirm_email", "user_confirm"]) {
+      const items = await holding([{ name, fieldType: "E", value: "sam@x.example" }, { name: "pw", designation: "password", fieldType: "P", value: SECRET }]);
+      expect([name, items[0]!.username]).toEqual([name, "sam@x.example"]);
+      expect((await holding([{ name, fieldType: "E", value: "sam@x.example" }]))[0]).toMatchObject({ username: "sam@x.example", _secretPassword: undefined });
+    }
     const password = { name: "user[password]", fieldType: "P", value: SECRET };
     for (const name of ["user_session[email]", "username", "Email address", "shipping_email", "user_login", "UserCode", "user_spinner"]) {
       const items = await holding([{ name: "email", value: "" }, password, { name, fieldType: "T", value: "sam" }]);
@@ -1216,6 +1280,12 @@ describe("a password never turns up where it shouldn't", () => {
     `https://sam:${SECRET}@shop.example/`, `https://sam:${SECRET}#22@shop.example/`, `https://sam:x#${SECRET}@shop.example/a?b=c`, `https://sam:x/${SECRET}@shop.example/`,
     `https://sam:x?${SECRET}@shop.example/`, `sam:${SECRET}@nas:99999`, `https://sam:${SECRET}@my nas/`, `ftp://sam:${SECRET}@files.example/a`, `https://sam:x\\${SECRET}@shop.example/`,
     `https://${SECRET}@shop.example/`, `https://sam:${SECRET}@/`, `https://sam:5000/${SECRET}@shop.example/`, `https://sam:12345#${SECRET}@shop.example/`,
+    `https://CORP\\sam:${SECRET}@shop.example/`, `https://CORP/sam:${SECRET}@shop.example/`, `CORP\\sam:${SECRET}@shop.example`, `ftp://CORP\\sam:${SECRET}@files.example/`, `smb://CORP;sam:${SECRET}@files.example/a`,
+    `https://CORP\\sam:x?${SECRET}@shop.example/`, `https://sam@home.example/x:${SECRET}@shop.example/`, `https://sam:${SECRET}%40shop.example/`, `sam:${SECRET}%40shop.example`, `https://sam%3A${SECRET}%40shop.example/`,
+    `rdp://sam%3A${SECRET}@y%40shop.example/`, `rdp://%3A${SECRET}?@shop.example`, `https://sam%3Ax@${SECRET}%40shop.example`, `https://sam:x@${SECRET}\\%%40shop.example/`, `https://sam:@|${SECRET}\\%40nas.example/`, `rdp://sam:@://${SECRET}\uFF20nas.example/`, `https://shop.example/a#sam:${SECRET}=1@nas.example`,
+    `https://sam\uFF1A${SECRET}\uFF20shop.example/`, `https://sam:${SECRET}`, `sam:${SECRET}`, `sam:x@${SECRET}`, `sam:${SECRET}@shop.example`, `https://sam@nas:${SECRET}`, `https://shop.example/sam%3A${SECRET}%40nas.example`,
+    `https://shop.example/a?loginuse=admin&loginpas=${SECRET}`, `https://shop.example/a?pw=${SECRET}`, `https://shop.example/a?p=${SECRET}`, `https://shop.example/a?${SECRET}`, `https://shop.example/a#${SECRET}`, `https://shop.example/a#sam:${SECRET}`,
+    `https://shop.example/a;user=sam;password=${SECRET}`, `https://shop.example/a;${SECRET}`, `https://shop.example/a/password=${SECRET}/b`, `https://shop.example/#/a/password=${SECRET}`, `https://sam?1:${SECRET}@shop.example/`,
     `https:/sam:${SECRET}@shop.example/`, `ssh://sam:x\\${SECRET}@box.example`, `ssh://sam:${SECRET}\\x@box.example`, `https://sam:x@y/${SECRET}@shop.example/`, `https://sam:P@${SECRET}#1@shop.example/`, `https://sam:/${SECRET}/@shop.example/`, `//sam:${SECRET}@shop.example/`, `https:///sam:${SECRET}@shop.example`, `https://sam:x@y${SECRET}@shop.example/`,
   ])("one in a web address stays off the page, the checklist and the script: %s", async (url) => {
     for (const title of ["Shop", ""]) {
@@ -1228,7 +1298,7 @@ describe("a password never turns up where it shouldn't", () => {
   test("two logins with only the sign in part different are pointed out, without showing it", () => {
     const pair = (...urls: string[]) => [...differentEndings(urls.map((url, i) => ({ id: `${i}`, url, username: "sam" }))).values()];
     expect(pair("https://sam:one@nas.example/", "https://sam:two@nas.example/")).toEqual([HIDDEN_SIGN_IN, HIDDEN_SIGN_IN]);
-    expect(pair("https://sam:one@nas.example/?a=1", "https://nas.example/?a=1")).toEqual([HIDDEN_SIGN_IN, "?a=1"]);
+    expect(pair("https://sam:one@nas.example/?a=1", "https://nas.example/?a=1")).toEqual([HIDDEN_SIGN_IN, "?a=(hidden)"]);
     expect(pair("https://sam:one@nas.example/", "http://sam:one@www.nas.example")).toEqual([]);
   });
 
@@ -1242,7 +1312,32 @@ describe("a password never turns up where it shouldn't", () => {
       ["https://[::1]:8080/inbox/sam@shop.example", "[::1]"],
       ["https://sam:pw@nas.example/inbox/sam@shop.example", "Website hidden, as there might be a password in it"],
       ["android://key==@com.shop.app/", "key==@com.shop.app"],
+      ["https://CORP\\sam:pw@intranet.example/", "CORP"],
+      ["https://sam@shop.example/a", "shop.example/a"],
+      ["sam@shop.example/a", "shop.example/a"],
+      ["https://shop.example/a:b/c", "shop.example/a:b/c"],
+      ["https://shop.example/a?next=b:c@d", "shop.example/a"],
+      ["https://shop.example/login;id=1", "shop.example/login"],
+      ["https://shop.example/a/id=1/b", "shop.example/a"],
+      ["My Shop", "My Shop"],
     ] as const) expect(shownAddress(url)).toBe(shown);
+  });
+
+  test("a login's own password isn't shown as a port or a page", async () => {
+    const [login] = await holding([{ designation: "username", value: "sam" }, { designation: "password", value: "49210" }], { title: "NAS", url: "sam:49210" });
+    expect(shownAddress(login!.url, login!._secretPassword)).toBe("sam");
+    expect(await seen([login!])).not.toContain("'sam:49210'");
+    expect(exportOnePasswordCliScript([login!], { [login!.id]: { action: "bin" } }).script).not.toContain("49210");
+    expect(shownAddress("https://nas.example:5000/a/hush/b", "hush")).toBe("nas.example:5000/a");
+    expect(shownAddress("https://nas.example:5000/a/hush/b", "nas.example")).toBe("nas.example:5000/a/hush/b");
+  });
+
+  test("a name can't add anything to the checklist", async () => {
+    const [login] = await holding([{ designation: "username", value: "<i>sam</i>" }], { title: "<img src=x onerror=alert(1)>", url: "https://<b>.example" });
+    const { items } = await classifyVaultItems([login!]);
+    const { html } = exportCloseFirstChecklistHtml(items, { [login!.id]: { action: "close_first" } });
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
+    expect(html).not.toMatch(/<img|<i>|<b>/);
   });
 });
 

@@ -98,10 +98,17 @@ export const isAppAddress = (url: string): boolean => APP_ADDRESS.test(url.trim(
 // Browsers count \ as / in the addresses they know about, and only in those
 const USES_BACKSLASH = /^((https?|ftp|wss?|file):|$)/i;
 
+// A : and an @, however they're written. Browsers read %3A and the wide ones as the same thing
+const COLON = /:|%3a|\uff1a/i;
+const AT = /@|%40|\uff20/i;
+const ANOTHER_WAY = /%3a|\uff1a|%40|\uff20/i;
+/** A website, with a port or without. */
+const PLAIN_WEBSITE = /^([^:]*|\[[\da-f:.%]*\])(:\d*)?$/i;
+
 /**
  * An address in the parts the page needs. Some have a username and password in front of the website, as in
  * https://sam:password@nas.example. That's the sign in part, and it's never shown or put in a file that says it has
- * no passwords in it.
+ * no passwords in it. When there's no telling where it stops, `short` only has what comes before it.
  */
 function takeApart(rawUrl: string): { signIn: string; short: string; ending: string } {
   const url = rawUrl.trim();
@@ -109,19 +116,37 @@ function takeApart(rawUrl: string): { signIn: string; short: string; ending: str
   const text = url.slice(scheme.length);
   const tidy = (front: string) => (scheme ? front.replace(/^www\./i, "") : front).replace(/\/$/, "");
   let start = 0;
+  const name = (USES_BACKSLASH.test(scheme) ? /^[/\\]*[^/\\?#]*/ : /^\/*[^/?#]*/).exec(text)![0];
   if (!isAppAddress(url)) {
-    const name = (USES_BACKSLASH.test(scheme) ? /^[/\\]*[^/\\?#]*/ : /^\/*[^/?#]*/).exec(text)![0];
     start = name.lastIndexOf("@") + 1;
-    // A password with a / or # in it stops this being a proper address, and runs on past where the website should end
-    if (/[:@]/.test(name) && !readUrl(url)) start = text.lastIndexOf("@") + 1;
-    // Some still read as one, so https://sam:P@ss#1@nas.example looks like a website called ss. When there's no telling, hide it
-    else if (name.includes(":") && text.includes("@", name.length))
+    const hidden = { signIn: text, short: "", ending: "" };
+    const colon = text.search(COLON);
+    const page = text.search(/[?#]/);
+    if (ANOTHER_WAY.test(name.slice(start))) return hidden;
+    if ((COLON.test(name) || AT.test(name)) && !readUrl(url)) {
+      // A password with a / or # in it stops this being a proper address, and runs on past where the website should end
+      start = text.lastIndexOf("@") + 1;
+      const after = text.slice(start);
+      if (!scheme || start === 0 || AT.test(after) || !PLAIN_WEBSITE.test(/^[^/\\?#]*/.exec(after)![0])) return hidden;
+    } else if (!scheme && colon >= 0 && colon < start) {
+      return hidden; // sam:P@ssword could be a password with no website at all
+    } else if (colon >= 0 && (page < 0 || colon < page) && AT.test(text.slice(Math.max(colon, name.length)))) {
+      // Some still read as one, so https://sam:P@ss#1@nas.example looks like a website called ss
       return { signIn: text, short: start > 0 ? "" : tidy(name.replace(/:\d*$/, "")), ending: "" };
+    }
   }
   const rest = text.slice(start);
-  const at = rest.search(/[?#]/);
+  const at = isAppAddress(url) ? rest.search(/[?#]/) : endingFrom(rest, Math.max(0, name.length - start));
   const [front, ending] = at < 0 ? [rest, ""] : [rest.slice(0, at), rest.slice(at)];
   return { signIn: text.slice(0, start), short: tidy(front), ending };
+}
+
+/** Where the extra details start, as in /login?user=sam, /login;user=sam or /login/user=sam. */
+function endingFrom(text: string, page: number): number {
+  const after = text.slice(page).search(/[?#;=]/);
+  if (after < 0) return -1;
+  const at = page + after;
+  return text[at] === "=" ? Math.max(page, text.lastIndexOf("/", at)) : at;
 }
 
 export function extractHost(rawUrl: string, parsed = readUrl(rawUrl)): string {
@@ -247,29 +272,38 @@ export function normalizeUsername(username: string): string {
 /** Keeps something very long from filling the screen. */
 export const clip = (text: string, most = 300): string => (text.length > most ? `${text.slice(0, most)}...` : text);
 
-/** The part of an address there's room for on the screen. */
-export function shownAddress(url: string): string {
+/** The part of an address there's room for on the screen. If this login's own password is a part of it, the rest is left off. */
+export function shownAddress(url: string, password?: string): string {
   const { signIn, short } = takeApart(url);
-  return signIn && !short ? "Website hidden, as there might be a password in it" : clip(short);
+  if (signIn && !short) return "Website hidden, as there might be a password in it";
+  const parts = short.split(/([/\\:])/);
+  const at = password ? parts.indexOf(password, 1) : -1;
+  return clip(at < 0 ? short : parts.slice(0, at - 1).join(""));
 }
 
 const SECRET_NAME = /token|code|key|secret|reset|otp|pass|pwd|sig|auth|session|sid|ticket|hash|nonce|state|verif|confirm|invite/i;
 const looksSecret = (value: string) => value.length > 24 || (value.length >= 12 && /\d/.test(value));
 
+/** The only details there's any need to show, as they say which account it is. */
+const SAYS_WHICH = /^(tenant|realm|team|org|organi[sz]ation|company|site|shop|store|branch|region|country|lang|locale)$/i;
+
 /** What addressEnding says when the difference is in front of the website. */
 export const HIDDEN_SIGN_IN = "(a username or password, hidden)";
 
-/** What shownAddress leaves off, with anything that could be a password or a reset code swapped for the word hidden. */
+/** What shownAddress leaves off, with everything swapped for the word hidden unless it's sure to be fine to show. */
 export function addressEnding(url: string): string {
   const { signIn, short, ending: all } = takeApart(url);
   if (signIn) return HIDDEN_SIGN_IN;
   if (clip(short) !== short) return "(too long to show)";
-  const ending = all.replace(/[^?#&]+/g, (part) => {
+  if (COLON.test(all) && AT.test(all)) return "(hidden)";
+  const ending = all.replace(/[^?#&;]+/g, (part) => {
+    const slash = part.startsWith("/") ? "/" : "";
     const equals = part.indexOf("=");
-    const name = part.slice(0, equals + 1);
+    const name = part.slice(slash.length, Math.max(equals, 0));
     const value = part.slice(equals + 1);
-    if (SECRET_NAME.test(equals < 0 ? part : name) || value.split("/").some(looksSecret)) return `${name.length > 40 ? "" : name}(hidden)`;
-    return part;
+    const safe = !value.split("/").some(looksSecret) && !COLON.test(value) && !AT.test(value);
+    if (safe && (equals < 0 ? slash && !SECRET_NAME.test(part) : SAYS_WHICH.test(name))) return part;
+    return `${slash && equals >= 0 ? slash : ""}${value && /^[a-z][\w.-]{0,30}$/i.test(name) ? `${name}=` : ""}(hidden)`;
   });
   return clip(ending, 80);
 }

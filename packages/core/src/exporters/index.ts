@@ -1,6 +1,6 @@
 import type { ClassifiedItem, ClosureDifficulty, DecisionRecord, VaultItem } from "../types";
 import { archiveChecker } from "../triage/safeBin";
-import { shownAddress, withoutEnding } from "../utils/domain";
+import { extractHost, getCanonicalDomain, isAppAddress, shownAddress, withoutEnding } from "../utils/domain";
 import { folderIdFor, isSafeHttpUrl, keyOf } from "../utils/hash";
 import { addTo, LONGEST_ID, once } from "../utils/limits";
 
@@ -281,22 +281,29 @@ const LOOKS_EMPTY = /^[\p{C}\p{Z}\u2800\u3164]*$/u;
 // eslint-disable-next-line no-control-regex
 const tidied = (text: string) => withoutEnding(text.replace(/[\x00-\x1f]/g, " "), / /).replace(/^ +/, "");
 /**
- * The website in an address, and nothing else that's in it. Some have a password in them, and this goes in the script,
- * so if there's any doubt about which part is the website it's left blank.
+ * The website in an address, and nothing else that's in it, because some have a password in them and this goes in the
+ * script. It's blank when there's no address. When there's any doubt which website it is, or the page would call it
+ * something else, it's null and the login is left out.
  */
-const websiteIn = once((item: VaultItem) => {
-  const address = tidied(item.url).replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
-  const end = address.search(/[/?#]/);
-  const name = end < 0 ? address : address.slice(0, end);
-  if (end >= 0 && /[:@]/.test(name) && address.includes("@", end)) return "";
+const websiteIn = once((item: VaultItem): string | null => {
+  const address = tidied(item.url);
+  if (address === "") return "";
+  const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(address)?.[0] ?? "";
+  const rest = address.slice(scheme.length).replace(/^[/\\]+/, "");
+  const end = rest.search(/[/\\?#]/);
+  const name = end < 0 ? rest : rest.slice(0, end);
+  if (end >= 0 && /[:@]/.test(name) && rest.includes("@", end)) return null;
   const website = name.slice(name.lastIndexOf("@") + 1);
-  if (!/^([^:]*|\[[\da-f:.]*\])(:\d*)?$/i.test(website)) return "";
-  return website.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+  if (!/^([^:]+|\[[\da-f:.]*\])(:\d*)?$/i.test(website)) return null;
+  const app = isAppAddress(address) ? scheme : "";
+  if (getCanonicalDomain(address) === "" || extractHost(app + website) !== extractHost(address)) return null;
+  if (item._secretPassword && website.endsWith(`:${item._secretPassword}`)) return null; // sam:4921 looks like a port
+  return (app + website).replace(/[A-Z]/g, (ch) => ch.toLowerCase());
 });
 
 /** What has to match before the script touches anything. */
 function whoItIs(item: VaultItem): string {
-  const seen = [item.sourceItemId!, item.sourceTitle ?? item.title, tidied(item.username), websiteIn(item), (item.updatedAt ?? "").slice(0, 10)];
+  const seen = [item.sourceItemId!, item.sourceTitle ?? item.title, tidied(item.username), websiteIn(item)!, (item.updatedAt ?? "").slice(0, 10)];
   return seen.map(shellExact).join(" ");
 }
 
@@ -324,17 +331,20 @@ const READ_LOGINS = String.raw`read_logins() {
       }
       return out s
     }
-    function website(s,    rest) {
+    function website(s,    app, rest) {
       gsub(/^ +| +$/, "", s)
+      if (s == "") return ""
+      if (match(tolower(s), "^(android|androidapp|iosapp)://")) app = substr(s, 1, RLENGTH)
       sub("^[A-Za-z][A-Za-z0-9+.-]*://", "", s)
-      if (match(s, "[/?#]")) {
+      sub("^[/\\\\]+", "", s)
+      if (match(s, "[/\\\\?#]")) {
         rest = substr(s, RSTART)
         s = substr(s, 1, RSTART - 1)
-        if (s ~ "[:@]" && index(rest, "@")) return ""
+        if (s ~ "[:@]" && index(rest, "@")) return "?"
       }
       sub("^.*@", "", s)
-      if (s !~ "^([^:]*|[[][0-9A-Fa-f:.]*[]])(:[0-9]*)?$") return ""
-      return tolower(s)
+      if (s !~ "^([^:]+|[[][0-9A-Fa-f:.]*[]])(:[0-9]*)?$") return "?"
+      return tolower(app s)
     }
     BEGIN { RS = "\"" }
     inside {
@@ -416,11 +426,11 @@ export function exportOnePasswordCliScript(
   const moves: { item: VaultItem; targetVault: string }[] = [];
   /** `needs` is lists of logins. 1Password has to have at least one from each before this can go. */
   const archives: { item: VaultItem; needs: VaultItem[][] }[] = [];
-  const left = { otherApp: 0, noId: 0, noName: 0, sameItemKept: 0, keptElsewhere: 0, tooMany: 0, tooBig: 0, noVault: 0, twoVaults: 0 };
+  const left = { otherApp: 0, noId: 0, noName: 0, oddAddress: 0, sameItemKept: 0, keptElsewhere: 0, tooMany: 0, tooBig: 0, noVault: 0, twoVaults: 0 };
   const who = once(whoItIs);
   let room = 4_000_000; // letters, so the script never gets too big to save
   const fits = (logins: VaultItem[]) =>
-    (room -= logins.reduce((sum, i) => sum + (i.sourceItemId ?? "").length + (i.sourceTitle ?? i.title).length + i.username.length + websiteIn(i).length + i.vaultOrFolder.length, 0)) >= 0;
+    (room -= logins.reduce((sum, i) => sum + (i.sourceItemId ?? "").length + (i.sourceTitle ?? i.title).length + i.username.length + (websiteIn(i) ?? "").length + i.vaultOrFolder.length, 0)) >= 0;
 
   // One entry for each item in 1Password, however many of the exports it's in
   const rowsById = new Map<string, VaultItem[]>();
@@ -452,6 +462,7 @@ export function exportOnePasswordCliScript(
     const item = now ?? rows.at(-1)!;
     if (actions.has("keep") || actions.has("close_first")) left.sameItemKept++;
     else if (LOOKS_EMPTY.test(item.sourceTitle ?? item.title)) left.noName++;
+    else if (websiteIn(item) === null) left.oddAddress++;
     else if (!fits([item])) left.tooBig++;
     else if (actions.has("move")) {
       const marked = rows.filter((r) => actionFor(r) === "move");
@@ -464,18 +475,22 @@ export function exportOnePasswordCliScript(
       let tooMany = false;
       let tooBig = false;
       let elsewhere = false;
+      let odd = false;
       for (const row of isSample ? [] : rows) {
         const answer = canArchive(row);
         elsewhere ||= answer === "kept elsewhere";
         tooMany ||= answer === "too many to check";
         if (elsewhere) break;
         for (const any of typeof answer === "string" || tooMany || tooBig ? [] : answer.needs) {
-          tooBig ||= !fits(any);
-          if (!tooBig) needs.push(any);
+          const sure = any.filter((login) => websiteIn(login) !== null);
+          odd ||= sure.length === 0;
+          tooBig ||= !fits(sure);
+          if (!tooBig) needs.push(sure);
         }
       }
       if (elsewhere) left.keptElsewhere++;
       else if (tooMany) left.tooMany++;
+      else if (odd) left.oddAddress++;
       else if (tooBig) left.tooBig++;
       else archives.push({ item, needs });
     }
@@ -492,6 +507,8 @@ export function exportOnePasswordCliScript(
     left.noVault > 0 && `Left out ${left.noVault} marked Move with no vault name.`,
     left.twoVaults > 0 && `Left out ${left.twoVaults} marked Move to two different vaults.`,
     left.noId > 0 && `Left out ${left.noId} without a proper 1Password ID.`,
+    left.oddAddress > 0 &&
+      `Left out ${left.oddAddress}, because there's no telling which website the address is for. Do those yourself in 1Password.`,
     left.noName > 0 && `Left out ${left.noName} with no name in 1Password, because there's no way to show you which one it is.`,
   ].filter((line): line is string => Boolean(line));
 
@@ -677,7 +694,7 @@ export function exportCloseFirstChecklistHtml(
       return `
       <tr>
         <td><input type="checkbox" ${done ? "checked" : ""} /></td>
-        <td><strong>${escapeHtml(ci.item.title)}</strong><br/><span class="muted">${escapeHtml(ci.item.canonicalDomain || shownAddress(ci.item.url))}</span></td>
+        <td><strong>${escapeHtml(ci.item.title)}</strong><br/><span class="muted">${escapeHtml(ci.item.canonicalDomain || shownAddress(ci.item.url, ci.item._secretPassword))}</span></td>
         <td>${escapeHtml(ci.item.username || "None")}</td>
         <td><span class="badge badge-${escapeHtml(guide?.difficulty ?? "medium")}">${escapeHtml(difficulty)}</span></td>
         <td>${safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Open their page</a>` : "Look in your account settings"}<br/><span class="muted">${escapeHtml(note)}</span></td>
