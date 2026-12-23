@@ -69,15 +69,17 @@ const LONGEST_PART = 63;
 
 const tooLongFor = (host: string) => host.length > LONGEST_HOST || host.split(".").some((part) => part.length > LONGEST_PART);
 
+/** Past this, what's after the website in an address isn't taken apart, because Chrome can take minutes over it. */
+export const LONGEST_READ = 5000;
+
 /** Whether the website's name is too long to be a real one. A file full of those can keep the browser busy for minutes. */
 function isTooLong(url: string): boolean {
-  const name = /^[^/\\?#]*/.exec(url.replace(/[\t\n\r]/g, "").replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/^[/\\]+/, ""))![0];
+  const start = url.slice(0, LONGEST_READ).replace(/[\t\n\r]/g, "").replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/^[/\\]+/, "");
+  const name = /^[^/\\?#]*/.exec(start)![0];
+  if (name === start && url.length > LONGEST_READ) return true; // the website hasn't ended yet
   const host = name.slice(name.lastIndexOf("@") + 1).replace(/:\d*$/, "");
   return tooLongFor(host) || tooLongFor(host.normalize("NFKC")); // the browser turns some letters into several
 }
-
-/** Past this, what's after the website in an address isn't taken apart, because Chrome can take minutes over it. */
-export const LONGEST_READ = 5000;
 
 const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 

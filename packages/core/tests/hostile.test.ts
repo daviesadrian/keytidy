@@ -454,6 +454,13 @@ describe("a nasty file can't freeze the page", () => {
     for (const gaps of [0, 150, 298, 299, 1000]) expect(shownAddress(`a${"/".repeat(gaps)}/hush/b`, "hush")).not.toContain("h");
   });
 
+  test("a web address that goes on and on before it says which website it is gets no further", async () => {
+    const url = `https://sam:${"a\t".repeat(10_000_000)}@shop.example/`;
+    await step("read it a hundred times", () => list(100, () => readUrl(url)));
+    expect(readUrl(url)).toBeNull();
+    expect(readUrl(`https://shop.example/${"a\t".repeat(10_000)}`)?.hostname).toBe("shop.example");
+  });
+
   test("the checklist cuts long names short, the way the page does", async () => {
     const long = { name: "n".repeat(LONG), username: "u".repeat(LONG), uri: `https://${"w".repeat(LONG)}/` };
     const { items } = await classifyVaultItems((await load("a.json", bitwarden(1, () => long))).items);
