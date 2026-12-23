@@ -363,9 +363,10 @@ export function exportOnePasswordCliScript(
   const moves: { item: VaultItem; targetVault: string }[] = [];
   /** `needs` is lists of logins. 1Password has to have at least one from each before this can go. */
   const archives: { item: VaultItem; needs: VaultItem[][] }[] = [];
-  const left = { otherApp: 0, noId: 0, noName: 0, sameItemKept: 0, keptElsewhere: 0, tooMany: 0, noVault: 0, twoVaults: 0 };
-  let room = 10_000_000; // letters for the logins it looks up, so the script never gets too big to save
+  const left = { otherApp: 0, noId: 0, noName: 0, sameItemKept: 0, keptElsewhere: 0, tooMany: 0, tooBig: 0, noVault: 0, twoVaults: 0 };
   const who = once(whoItIs);
+  let room = 10_000_000; // letters, so the script never gets too big to save
+  const fits = (letters: number) => (room -= letters) >= 0;
 
   // One entry for each item in 1Password, however many of the exports it's in
   const rowsById = new Map<string, VaultItem[]>();
@@ -397,6 +398,7 @@ export function exportOnePasswordCliScript(
     const item = now ?? rows.at(-1)!;
     if (actions.has("keep") || actions.has("close_first")) left.sameItemKept++;
     else if (LOOKS_EMPTY.test(item.sourceTitle ?? item.title)) left.noName++;
+    else if (!fits(item.title.length + item.username.length + item.vaultOrFolder.length)) left.tooBig++;
     else if (actions.has("move")) {
       const marked = rows.filter((r) => actionFor(r) === "move");
       const targets = [...new Set(marked.map((r) => decisions[r.id]?.targetVault?.trim() ?? ""))].filter(Boolean);
@@ -413,8 +415,7 @@ export function exportOnePasswordCliScript(
         tooMany ||= answer === "too many to check";
         if (elsewhere) break;
         for (const any of typeof answer === "string" || tooMany ? [] : answer.needs) {
-          room -= any.reduce((sum, login) => sum + who(login).length, 0);
-          tooMany ||= room < 0;
+          tooMany ||= !fits(any.reduce((sum, login) => sum + who(login).length, 0));
           if (!tooMany) needs.push(any);
         }
       }
@@ -431,6 +432,7 @@ export function exportOnePasswordCliScript(
       `Left ${left.keptElsewhere} in 1Password, because the copy you are keeping is in another app or an older export, and 1Password has no exact match for it now. Add that one to 1Password first, then archive the old one there.`,
     left.tooMany > 0 &&
       `Left ${left.tooMany} in 1Password, because you are keeping too many logins for the same website to check them all. Archive those yourself.`,
+    left.tooBig > 0 && `Left out ${left.tooBig}, because the script would get too big. Do those yourself in 1Password.`,
     left.noVault > 0 && `Left out ${left.noVault} marked Move with no vault name.`,
     left.twoVaults > 0 && `Left out ${left.twoVaults} marked Move to two different vaults.`,
     left.noId > 0 && `Left out ${left.noId} without a proper 1Password ID.`,

@@ -66,12 +66,17 @@ export function isIpHost(host: string): boolean {
 const LONGEST_HOST = 253;
 const LONGEST_PART = 63;
 
-/** Whether the website's name is too long to be a real one. Reading those can take the browser seconds each. */
+const tooLongFor = (host: string) => host.length > LONGEST_HOST || host.split(".").some((part) => part.length > LONGEST_PART);
+
+/** Whether the website's name is too long to be a real one. A file full of those can keep the browser busy for minutes. */
 function isTooLong(url: string): boolean {
   const name = /^[^/\\?#]*/.exec(url.replace(/[\t\n\r]/g, "").replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/^[/\\]+/, ""))![0];
   const host = name.slice(name.lastIndexOf("@") + 1).replace(/:\d*$/, "");
-  return host.length > LONGEST_HOST || host.split(".").some((part) => part.length > LONGEST_PART);
+  return tooLongFor(host) || tooLongFor(host.normalize("NFKC")); // the browser turns some letters into several
 }
+
+/** Past this, what's after the ? isn't taken apart, because Chrome can take minutes over it. */
+export const LONGEST_QUERY = 5000;
 
 /** The address as a browser reads it, or nothing when it can't be a real one. */
 export function readUrl(rawUrl: string): URL | null {

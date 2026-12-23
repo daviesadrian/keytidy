@@ -1,5 +1,5 @@
 import type { ClassificationResult, ClassifiedItem, DecisionRecord, DuplicateGroup, VaultItem } from "../types";
-import { getCanonicalDomain, normalizeUsername, readUrl, sameLoginHost, withoutEnding } from "../utils/domain";
+import { getCanonicalDomain, LONGEST_QUERY, normalizeUsername, readUrl, sameLoginHost, withoutEnding } from "../utils/domain";
 import { addTo, contains, Effort, numbered, once } from "../utils/limits";
 
 type Decisions = Record<string, DecisionRecord>;
@@ -58,8 +58,8 @@ const RETURN_KEY = /^(next|continue|return|return_?(to|url)|redirect|redirect_?(
  * The part of an address after the website, or nothing when it's only a sign in page. On some websites
  * /company-a and /company-b are two different accounts, so that part has to match before a copy can go.
  */
-function pageOf(rawUrl: string, parsed: URL | null): string {
-  if (!parsed) return rawUrl.trim();
+function pageOf(rawUrl: string, parsed: URL): string {
+  if (parsed.search.length > LONGEST_QUERY) return rawUrl.trim();
   if (!/^https?:$/.test(parsed.protocol)) return "";
   const hash = parsed.hash.replace(/^#!?/, "");
   const plain =
@@ -75,11 +75,11 @@ function addressesIn(item: VaultItem): string[] {
   return [item.url, ...all].filter((u): u is string => typeof u === "string" && u.trim() !== "");
 }
 
-/** Everywhere a login is used. */
+/** Everywhere a login is used. An address that can't be read only counts as the same place when it's written the same. */
 const placesIn = once((item: VaultItem) =>
   addressesIn(item).map((url) => {
     const parsed = readUrl(url);
-    return { host: sameLoginHost(url, parsed), page: pageOf(url, parsed) };
+    return parsed ? { host: sameLoginHost(url, parsed), page: pageOf(url, parsed) } : { host: url.trim(), page: url.trim() };
   }),
 );
 
@@ -169,6 +169,7 @@ const USUAL_CODE = { digits: "6", period: "30", algorithm: "SHA1" };
  */
 const codeIn = once((item: VaultItem) => {
   const saved = (item._secretTotp ?? "").trim();
+  if (saved.length > LONGEST_QUERY) return saved;
   const parts = /^otpauth:\/\/totp\/[^?#]*\?([^#]*)$/i.exec(saved);
   if (!parts && saved.includes(":")) return saved;
   const told = [...new URLSearchParams(parts ? parts[1] : { secret: saved })].map(([name, value]) => [name.toLowerCase(), value] as const);

@@ -2,12 +2,14 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   classifyVaultItems,
   clip,
+  copyAddsNothing,
   differentEndings,
   exportBitwardenJson,
   exportOnePasswordCliScript,
   parseVaultFile,
   planCopyBins,
   planJunkBins,
+  readUrl,
   splitAddresses,
   type VaultItem,
 } from "../src/index";
@@ -126,6 +128,38 @@ describe("a nasty file can't freeze the page", () => {
     const { items } = await step("open", () => load("a.1pux", JSON.stringify(logins)));
     const { leftOut } = await step("script", () => exportOnePasswordCliScript(items, { [items[5]!.id]: { action: "bin" } }));
     expect(leftOut.join()).toContain("keeping the same 1Password item");
+  });
+
+  // Chrome and Safari are slow at different things, and these tests only run in Safari's engine. So this checks that
+  // the parts Chrome is slow at are never tried.
+  test("the longest addresses and codes are only compared as they're written", async () => {
+    const next = "next=/&".repeat(1000);
+    const { items } = await load("a.json", bitwarden(3, (i) => ({ uri: `https://shop.example/login?${i < 2 ? next : ""}` })));
+    const covers = (copy: number, kept: number) => copyAddsNothing(items[copy]!, items[kept]!);
+    expect([covers(0, 1), covers(0, 2)]).toEqual([true, false]);
+
+    const grows = `https://${"\u3316".repeat(60)}.example/`; // each of these letters turns into six
+    expect(readUrl(grows)).toBeNull();
+    expect(readUrl("https://\u3316.example/")?.hostname).toStartWith("xn--");
+  });
+
+  test("a name too long for a script is left out of it", async () => {
+    const logins = JSON.parse(onePassword(3, (i) => `u${i}`));
+    logins.accounts[0].vaults[0].items[1].overview.title = "'".repeat(30 * LONG);
+    const { items } = await step("open", () => load("a.1pux", JSON.stringify(logins)));
+    const { script, archiveCount, leftOut } = await step("script", () =>
+      exportOnePasswordCliScript(items, Object.fromEntries(items.map((i) => [i.id, { action: "bin" }]))),
+    );
+    expect(archiveCount).toBe(1);
+    expect(leftOut).toEqual(["Left out 2, because the script would get too big. Do those yourself in 1Password."]);
+    expect(script.length).toBeLessThan(20_000);
+  });
+
+  test("a vault name that's very long, on thousands of logins", async () => {
+    const text = onePassword(5000, (i) => `u${i}`).replace("Personal", "v".repeat(LONG));
+    const { items } = await step("open", () => load("a.1pux", text));
+    const { script } = await step("script", () => exportOnePasswordCliScript(items, Object.fromEntries(items.map((i) => [i.id, { action: "bin" }]))));
+    expect(script.length).toBeLessThan(50_000_000);
   });
 
   test("very long names on the logins that a lot of others rely on", async () => {

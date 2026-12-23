@@ -290,6 +290,15 @@ describe("binning copies loses nothing", () => {
     }
   });
 
+  test("an address that can't work never stands in for one that does", () => {
+    const [works, broken, same] = parseBitwardenJson(
+      bitwarden([{}, { uri: "https://shop.example:99999", notes: "More" }, { uri: "https://shop.example:99999" }]),
+      "a.json",
+    ).items;
+    expect([copyAddsNothing(works!, broken!), copyAddsNothing(broken!, works!)]).toEqual([false, false]);
+    expect(copyAddsNothing(same!, broken!)).toBe(true);
+  });
+
   test("a copy needs the 2FA code to be in the one that stays", () => {
     const [code, plain] = parseBitwardenJson(bitwarden([{ totp: "ABC" }, {}]), "a.json").items;
     expect(copyAddsNothing(code!, plain!)).toBe(false);
