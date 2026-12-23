@@ -99,8 +99,9 @@ function addressesIn(item: VaultItem): string[] {
 const placesIn = once((item: VaultItem) =>
   addressesIn(item).map((url) => {
     const parsed = readUrl(url);
-    const [host, page] = parsed ? [sameLoginHost(url, parsed), pageOf(url, parsed)] : [url.trim(), url.trim()];
-    return { host: keyOf(host), page: keyOf(page) };
+    if (parsed) return { host: keyOf(sameLoginHost(url, parsed)), page: keyOf(pageOf(url, parsed)) };
+    const asWritten = keyOf(url.trim());
+    return { host: asWritten, page: asWritten };
   }),
 );
 

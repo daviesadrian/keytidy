@@ -474,10 +474,12 @@ describe("security & data-preservation regressions", () => {
   });
 
   test("pure-TS SHA-256 fallback matches Web Crypto SHA-256 exactly", async () => {
-    const input = new TextEncoder().encode("keytidy-offline-sha256-test-2026");
-    const webDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", input));
-    const fallbackDigest = sha256FallbackBytes(input);
-    expect(Array.from(fallbackDigest)).toEqual(Array.from(webDigest));
+    // Every length up to a few blocks, with the biggest bytes there are, because that's where a sum could go wrong
+    const inputs = Array.from({ length: 300 }, (_, length) => [new Uint8Array(length).fill(255), new Uint8Array(length).map((_, i) => (i * 151 + length) % 256)]).flat();
+    for (const input of [new TextEncoder().encode("keytidy-offline-sha256-test-2026"), ...inputs]) {
+      const webDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", input));
+      expect(Array.from(sha256FallbackBytes(input))).toEqual(Array.from(webDigest));
+    }
   });
 
   test("Close-First checklist HTML includes strict CSP meta tag", async () => {

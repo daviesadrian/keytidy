@@ -286,7 +286,7 @@ const websiteIn = once((item: VaultItem) =>
   tidied(item.url).replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/[/?#].*$/s, "").replace(/^.*@/s, "").replace(/[A-Z]/g, (ch) => ch.toLowerCase()),
 );
 
-/** What has to match before the script touches anything, which is everything people see on the row. */
+/** What has to match before the script touches anything. */
 function whoItIs(item: VaultItem): string {
   const seen = [item.sourceItemId!, item.sourceTitle ?? item.title, tidied(item.username), websiteIn(item), (item.updatedAt ?? "").slice(0, 10)];
   return seen.map(shellExact).join(" ");
@@ -385,8 +385,8 @@ function latestRow(rows: VaultItem[]): VaultItem | undefined {
  * - An item that's in two exports is still one item, so it's left alone if either row is being kept.
  * - When it's in two exports, only the newest counts as what 1Password holds now.
  * - Never archives a login when the only copy being kept is in another app or an older export, or has since gone.
- * - Only touches an item if everything on its row still matches what 1Password has, which is its ID, name, username,
- *   website and the day it last changed. Passwords aren't checked, because the script never reads them.
+ * - Only touches an item if its ID, name, username, website and the day it last changed all match what 1Password has.
+ *   Passwords aren't checked, because the script never reads them.
  * - Checks 1Password is reachable and every vault exists before changing anything.
  * - Carries on past a login that fails, then lists each one that did.
  * - Uses `--flag=value` and `--` so a title can never be read as an option.
