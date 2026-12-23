@@ -1,5 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { constants, deflateRawSync } from "node:zlib";
+import { constants, crc32, deflateRawSync } from "node:zlib";
 import {
   classifyVaultItems,
   clip,
@@ -54,6 +54,47 @@ const onePassword = (count: number, uuid: (i: number) => string) =>
       }],
     }],
   });
+
+/** A .1pux with this packed inside it. `size` is how big it says it is once it's unpacked, and `checksum` is what that should add up to. */
+function onePux(packed: Buffer, size: number, checksum: number, method = 8): Uint8Array {
+  const name = Buffer.from("export.data");
+  const [local, entry, end] = [Buffer.alloc(30), Buffer.alloc(46), Buffer.alloc(22)];
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(method, 8);
+  local.writeUInt16LE(name.length, 26);
+  entry.writeUInt32LE(0x02014b50, 0);
+  entry.writeUInt16LE(method, 10);
+  entry.writeUInt32LE(checksum, 16);
+  entry.writeUInt32LE(packed.length, 20);
+  entry.writeUInt32LE(size, 24);
+  entry.writeUInt16LE(name.length, 28);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(30 + name.length + packed.length, 16);
+  return new Uint8Array(Buffer.concat([local, name, packed, entry, name, end]));
+}
+
+test("a .1pux with a letter in it that can't be read is left out, because it could be part of a password", async () => {
+  const good = Buffer.from(onePassword(1, () => "u1"));
+  const at = good.indexOf("pw0");
+  const bad = Buffer.from(good);
+  bad[at] = 0xff;
+  for (const [inside, logins] of [[good, 1], [bad, 0]] as const) {
+    for (const bytes of [new Uint8Array(inside), onePux(inside, inside.length, crc32(inside), 0), onePux(deflateRawSync(inside), inside.length, crc32(inside))]) {
+      expect((await parseVaultFile({ name: "a.1pux", bytes })).items).toHaveLength(logins);
+    }
+  }
+});
+
+test("a damaged .1pux is left out, even when it still reads as a list of logins", async () => {
+  const good = Buffer.from(onePassword(1, () => "u1"));
+  const changed = Buffer.from(good.toString().replace("pw0", "pw1"));
+  for (const bytes of [onePux(changed, good.length, crc32(good), 0), onePux(deflateRawSync(changed), good.length, crc32(good))]) {
+    const { items, warnings } = await parseVaultFile({ name: "a.1pux", bytes });
+    expect(items).toEqual([]);
+    expect(warnings.join()).toContain("damaged");
+  }
+});
 
 /** Runs this somewhere else, and says what it printed and the most memory it used in MB. */
 function inItsOwnProcess(code: string): { said: string; memory: number } {
@@ -240,19 +281,6 @@ describe("a nasty file can't freeze the page", () => {
     // Browsers unpack everything they're handed before anybody can say stop, so this counts what they're handed
     const packedSpaces = deflateRawSync(Buffer.alloc(10_000_000, " "), { finishFlush: constants.Z_SYNC_FLUSH });
     const packed = Buffer.concat([...list(80, () => packedSpaces), Buffer.from([3, 0])]);
-    const name = Buffer.from("export.data");
-    const [local, entry, end] = [Buffer.alloc(30), Buffer.alloc(46), Buffer.alloc(22)];
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(8, 8);
-    local.writeUInt16LE(name.length, 26);
-    entry.writeUInt32LE(0x02014b50, 0);
-    entry.writeUInt16LE(8, 10);
-    entry.writeUInt32LE(packed.length, 20);
-    entry.writeUInt32LE(1000, 24);
-    entry.writeUInt16LE(name.length, 28);
-    end.writeUInt32LE(0x06054b50, 0);
-    end.writeUInt16LE(1, 10);
-    end.writeUInt32LE(30 + name.length + packed.length, 16);
 
     const Unpacker = globalThis.DecompressionStream;
     const handedOver: number[] = [];
@@ -268,7 +296,7 @@ describe("a nasty file can't freeze the page", () => {
       }
     } as unknown as typeof DecompressionStream;
     try {
-      const bytes = new Uint8Array(Buffer.concat([local, name, packed, entry, name, end]));
+      const bytes = onePux(packed, 1000, 0);
       const { items, warnings } = await step("open", () => parseVaultFile({ name: "a.1pux", bytes }));
       expect(items).toEqual([]);
       expect(warnings.join()).toContain("more than 25 MB");
@@ -391,6 +419,7 @@ describe("a nasty file can't freeze the page", () => {
   test.each<[string, string, () => string]>([
     ["too many rows", "a.csv", () => HEAD + "a,https://shop.example,sam,pw,\n".repeat(MANY + 1)],
     ["too many columns", "a.csv", () => `password${",x".repeat(LONG)}\npw${",".repeat(LONG)}`],
+    ["columns that would fill the notes", "a.csv", () => `password${",username".repeat(499)}\n${list(6000, (i) => `pw,${list(499, (n) => (i * 499 + n).toString(36)).join(",")}\n`).join("")}`],
     ["too many logins", "a.json", () => bitwarden(MANY + 1, () => ({}))],
     ["too many folders", "a.json", () => bitwarden(1, () => ({}), { folders: list(MANY + 1, (i) => ({ id: `f${i}`, name: `F${i}` })) })],
     ["too many 1Password logins", "a.1pux", () => onePassword(MANY + 1, (i) => `u${i}`)],

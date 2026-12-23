@@ -1,5 +1,5 @@
 import type { ClassificationResult, ClassifiedItem, DecisionRecord, DuplicateGroup, VaultItem } from "../types";
-import { getCanonicalDomain, LONGEST_READ, normalizeUsername, readUrl, sameLoginHost, withoutEnding } from "../utils/domain";
+import { getCanonicalDomain, isAppAddress, LONGEST_READ, normalizeUsername, readUrl, sameLoginHost, withoutEnding } from "../utils/domain";
 import { keyOf } from "../utils/hash";
 import { addTo, contains, Effort, once } from "../utils/limits";
 
@@ -75,17 +75,21 @@ const PLAIN_PAGE =
 const RETURN_KEY = /^(next|continue|return|return_?(to|url)|redirect|redirect_?(to|ur[il])|ref|utm_\w+)$/i;
 
 /**
- * The part of an address after the website, or nothing when it's only a sign in page. On some websites
- * /company-a and /company-b are two different accounts, so that part has to match before a copy can go.
+ * What an address holds besides the website, or nothing when it's only a sign in page. On some websites
+ * /company-a and /company-b are two different accounts, so that part has to match before a copy can go. So does a
+ * username or password in the address.
  */
 function pageOf(rawUrl: string, parsed: URL): string {
   if (parsed.pathname.length + parsed.search.length + parsed.hash.length > LONGEST_READ) return rawUrl.trim();
-  if (!/^https?:$/.test(parsed.protocol)) return "";
+  if (isAppAddress(rawUrl)) return "";
+  const signIn = parsed.username || parsed.password ? `${parsed.username}:${parsed.password}@` : "";
+  const page = `${withoutEnding(parsed.pathname, /\//)}${parsed.search}${parsed.hash}`;
+  if (!/^https?:$/.test(parsed.protocol)) return `${parsed.protocol}${signIn}${page}`;
   const hash = parsed.hash.replace(/^#!?/, "");
   const plain =
     [...parsed.pathname.split("/"), ...hash.split("/")].every((part) => part === "" || PLAIN_PAGE.test(part)) &&
     parsed.search.slice(1).split("&").every((part) => part === "" || RETURN_KEY.test(part.split("=", 1)[0]!));
-  return plain ? "" : `${withoutEnding(parsed.pathname, /\//)}${parsed.search}${parsed.hash}`;
+  return signIn + (plain ? "" : page);
 }
 
 /** The addresses a clean file would hold for this login. */

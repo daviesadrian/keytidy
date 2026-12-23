@@ -8,9 +8,12 @@ import {
   copyAddsNothing,
   createSampleDemoVault,
   detectJunkReasons,
+  differentEndings,
   exportBitwardenJson,
+  exportCloseFirstChecklistHtml,
   exportOnePasswordCliScript,
   getCanonicalDomain,
+  HIDDEN_SIGN_IN,
   parseBitwardenJson,
   parseCsvExport,
   parseStoredDecisions,
@@ -20,6 +23,7 @@ import {
   recordChoices,
   sameLoginHost,
   serializeDecisions,
+  shownAddress,
   whatIsLeftOut,
   type DecisionRecord,
   type VaultItem,
@@ -562,11 +566,41 @@ describe("clean files", () => {
 
   test("a new folder never takes the id of one that's already in the file", () => {
     const items = parseBitwardenJson(bitwarden([{}, {}]), "a.json").items;
-    const had = [{ id: "kt-folder-3-work", name: "Home" }, { id: "kt-folder-4-work", name: "Clubs" }];
+    const id = "kt-folder-108d5398ff62d47d1caf4906f6beb0c94";
+    const had = [{ id, name: "Home" }, { id: "f2", name: "Clubs" }];
     const moves = Object.fromEntries(items.map((i, n) => [i.id, { action: "move" as const, targetVault: n ? "Work" : "WORK " }]));
     const out = JSON.parse(exportBitwardenJson(items, moves, had).json);
-    expect(out.folders).toEqual([...had, { id: "kt-folder-5-work", name: "WORK" }]);
-    expect(out.items.map((i: { folderId: string }) => i.folderId)).toEqual(["kt-folder-5-work", "kt-folder-5-work"]);
+    expect(out.folders.slice(0, 2)).toEqual(had);
+    expect(out.folders).toHaveLength(3);
+    expect(out.folders[2]).toEqual({ id: expect.stringMatching(/^kt-folder-\w{33}$/), name: "WORK" });
+    expect(out.folders[2].id).not.toBe(id);
+    expect(out.items.map((i: { folderId: string }) => i.folderId)).toEqual([out.folders[2].id, out.folders[2].id]);
+  });
+
+  test("two clean files opened together keep their folders apart", () => {
+    const card = { id: "c", type: 3, name: "Card", card: {} };
+    const inFolders = (out: { folders: { id: string; name: string }[]; items: { folderId: string }[] }) =>
+      out.items.map((i) => out.folders.find((f) => f.id === i.folderId)?.name);
+    const together = (texts: string[]) => {
+      const read = texts.map((text, i) => parseBitwardenJson(text, `${i}.json`));
+      const all = <T,>(pick: (one: (typeof read)[number]) => T[] | undefined) => read.flatMap((one) => pick(one) ?? []);
+      const { json } = exportBitwardenJson(all((r) => r.items), {}, all((r) => r.bitwardenFolders), all((r) => r.bitwardenPassthroughItems));
+      return inFolders(JSON.parse(json));
+    };
+    for (const [one, two] of [["\u65E5\u672C", "\u4E2D\u56FD"], ["Mum & Dad", "Mum + Dad"], ["Work", "Home"], ["R&D", "R&D"]] as const) {
+      const clean = [one, two].map((name) => {
+        const { items } = parseCsvExport(`name,url,username,password,folder\nShop,https://shop.example,sam,pw,${name}`, "a.csv");
+        return exportBitwardenJson(items, {}).json;
+      });
+      expect(together(clean)).toEqual([one, two]);
+      // Version 1.1.0 gave both of these the same id
+      const older = [one, two].map((name) => bitwarden([{ folderId: "kt-folder-1--" }], { folders: [{ id: "kt-folder-1--", name }] }));
+      const withCard = older.map((text) => {
+        const file = JSON.parse(text);
+        return JSON.stringify({ ...file, items: [...file.items, { ...card, folderId: "kt-folder-1--" }] });
+      });
+      expect(together(withCard)).toEqual([one, two, one, two]);
+    }
   });
 
   test("says what each one won't hold, counting only what's kept", () => {
@@ -1012,6 +1046,12 @@ describe("the 1Password script, run for real against a stand-in", () => {
       }
     });
 
+    test("an ID that only ends the same way isn't the same login", async () => {
+      const { script } = await planFor([login("bank", "Bank")], "bin");
+      expect(changes(run(["--apply"], "", script, [{ ...bank, id: "otherbank" }]).calls)).toEqual([]);
+      expect(changes(run(["--apply"], "", script, [bank]).calls)).toHaveLength(1);
+    });
+
     test("swapping the IDs of two logins with the same name and username gets neither of them archived", async () => {
       const now = { ...login("today", "Shop"), overview: { title: "Shop", url: "https://shop.example" }, updatedAt: 1_700_000_000 };
       const before = { ...login("older", "Shop"), overview: now.overview, updatedAt: 1_400_000_000 };
@@ -1029,7 +1069,10 @@ describe("the 1Password script, run for real against a stand-in", () => {
       const addresses = [
         "https://Shop.Example/Path?token=hush#hush", "HTTP://shop.example:8080", "https://hush:hush@shop.example/", "shop.example/login?hush", "", "http://caffè.example/é",
         "https://例え.jp/?q=hush", "//shop.example/a", "file:///Users/hush", "android://hush@com.shop.app/", "https://shop.example\\@other.example/", "https://a\"b'c$(touch pwned)`d.example/",
-        "https://shop.example\t/a\nb", "https://\u202Eflipped.example\u200F/", "https://a b.example/ c", "mailto:sam@shop.example", "https://<shop>&co.example/", "?hush",
+        "https://sam:hush#2@shop.example/", "https://sam:hush/2@shop.example/", "https://sam:hush?2@shop.example/", "sam:hush@nas:99999", "https://sam:12345#hush@nas.example/",
+      "https://sam:hush@a b.example/", "https://sam:hush@shop.example/@sam", "https://sam:hu@sh/hush@shop.example/", "https://sam:hush", "https://[::1]:8080/hush", "https://[fe80::1%25en0]/",
+      "https://nas:5000/sam@shop.example", "https://shop.example/@sam", "https:///sam:hush@shop.example/", "https:/sam:hush@shop.example/", "https:sam:hush@shop.example",
+      "https://shop.example\t/a\nb", "https://\u202Eflipped.example\u200F/", "https://a b.example/ c", "mailto:sam@shop.example", "https://<shop>&co.example/", "?hush",
       ];
       const held = addresses.map((url, i) => ({ ...login(`id${i}`, "Shop"), overview: { title: "Shop", url } }));
       const all = (await load("a.1pux", onePassword(held))).items;
@@ -1050,7 +1093,7 @@ describe("the 1Password script, run for real against a stand-in", () => {
     test("ordinary logins still match, whatever is in their names", async () => {
       const names = [
         "It's \"quoted\"", "back\\slash \\n \\", "$(touch pwned) `touch pwned`", "Tom & <Jerry>", "Caffè 😀 日本語", "* ? [a-z]", " spaces  either side ",
-        "tab\tand\nline", "\u202Eflipped\u200F", "odd\u2028line\u2029", "a\u007F\u0085\u0001", "{\"id\":\"a\"}", "ends with \\",
+        "tab\tand\nline", "\u202E'; touch pwned; echo '", "\u202E\\'; touch pwned; echo \\'", "\u202E' $(touch pwned) `touch pwned`", "\u202Eflipped\u200F", "odd\u2028line\u2029", "a\u007F\u0085\u0001", "{\"id\":\"a\"}", "ends with \\",
       ];
       const held = names.map((name, i) => login(`id${i}`, name, i ? name : ""));
       const all = (await load("a.1pux", onePassword(held))).items;
@@ -1130,4 +1173,113 @@ describe("the 1Password script, run for real against a stand-in", () => {
       expect(changes(calls)).toEqual([]);
     }
   });
+});
+
+describe("a password never turns up where it shouldn't", () => {
+  const SECRET = "Hunter-22-hush";
+  /** Everything that says it has no passwords in it, or that's shown on the page. */
+  const seen = async (items: VaultItem[]) => {
+    const all = (action: "close_first" | "move") => Object.fromEntries(items.map((i) => [i.id, { action, targetVault: "Old" }]));
+    const { items: sorted } = await classifyVaultItems(items);
+    const spare = items.map((i) => ({ ...i, id: `${i.id}-2`, url: "https://shop.example" }));
+    return [
+      exportCloseFirstChecklistHtml(sorted, all("close_first")).html,
+      exportOnePasswordCliScript(items, all("move")).script,
+      ...sorted.map(({ item }) => JSON.stringify([item.title, item.username, item.canonicalDomain, shownAddress(item.url)])),
+      ...differentEndings([...items, ...spare]).values(),
+    ].join("\n");
+  };
+  const holding = async (loginFields: object[], overview: object = { title: "Forum", url: "https://forum.example" }) =>
+    (await load("a.1pux", onePassword([{ uuid: "u1", categoryUuid: "001", updatedAt: 1_700_000_000, overview, details: { loginFields } }]))).items;
+
+  test("a password box with user or email in its name isn't the username", async () => {
+    for (const name of ["user[password]", "user_password", "email_password", "userpass", "username_password", "user_pwd", "userPin", "user_pin", "user[otp]", "Email passcode", "user"]) {
+      const box = { name, designation: "password", fieldType: "P", value: SECRET };
+      const marked = name === "user";
+      for (const boxes of [[box], [{ designation: "username", name: "user", value: "" }, box], ...(marked ? [] : [[{ name, value: SECRET }]])]) {
+        const items = await holding(boxes);
+        expect([name, items[0]!.username]).toEqual([name, ""]);
+        expect(await seen(items)).not.toContain("hush");
+      }
+    }
+  });
+
+  test("the username is still found when nothing says which box it is", async () => {
+    const password = { name: "user[password]", fieldType: "P", value: SECRET };
+    for (const name of ["user_session[email]", "username", "Email address", "shipping_email", "user_login", "UserCode", "user_spinner"]) {
+      const items = await holding([{ name: "email", value: "" }, password, { name, fieldType: "T", value: "sam" }]);
+      expect([name, items[0]!.username, items[0]!._secretPassword]).toEqual([name, "sam", SECRET]);
+    }
+  });
+
+  test.each([
+    `https://sam:${SECRET}@shop.example/`, `https://sam:${SECRET}#22@shop.example/`, `https://sam:x#${SECRET}@shop.example/a?b=c`, `https://sam:x/${SECRET}@shop.example/`,
+    `https://sam:x?${SECRET}@shop.example/`, `sam:${SECRET}@nas:99999`, `https://sam:${SECRET}@my nas/`, `ftp://sam:${SECRET}@files.example/a`, `https://sam:x\\${SECRET}@shop.example/`,
+    `https://${SECRET}@shop.example/`, `https://sam:${SECRET}@/`, `https://sam:5000/${SECRET}@shop.example/`, `https://sam:12345#${SECRET}@shop.example/`,
+    `https:/sam:${SECRET}@shop.example/`, `ssh://sam:x\\${SECRET}@box.example`, `ssh://sam:${SECRET}\\x@box.example`, `https://sam:x@y/${SECRET}@shop.example/`, `https://sam:P@${SECRET}#1@shop.example/`, `https://sam:/${SECRET}/@shop.example/`, `//sam:${SECRET}@shop.example/`, `https:///sam:${SECRET}@shop.example`, `https://sam:x@y${SECRET}@shop.example/`,
+  ])("one in a web address stays off the page, the checklist and the script: %s", async (url) => {
+    for (const title of ["Shop", ""]) {
+      const items = await holding([{ designation: "username", value: "sam" }, { designation: "password", value: "pw" }], { title, url });
+      expect(await seen(items)).not.toMatch(/hush|hunter/i);
+      expect(items[0]!.url).toBe(url); // the clean file still gets all of it
+    }
+  });
+
+  test("two logins with only the sign in part different are pointed out, without showing it", () => {
+    const pair = (...urls: string[]) => [...differentEndings(urls.map((url, i) => ({ id: `${i}`, url, username: "sam" }))).values()];
+    expect(pair("https://sam:one@nas.example/", "https://sam:two@nas.example/")).toEqual([HIDDEN_SIGN_IN, HIDDEN_SIGN_IN]);
+    expect(pair("https://sam:one@nas.example/?a=1", "https://nas.example/?a=1")).toEqual([HIDDEN_SIGN_IN, "?a=1"]);
+    expect(pair("https://sam:one@nas.example/", "http://sam:one@www.nas.example")).toEqual([]);
+  });
+
+  test("the website is still shown when there's a sign in part before it", () => {
+    for (const [url, shown] of [
+      ["https://sam:pw@www.nas.example/admin", "nas.example/admin"],
+      ["https://sam:p#w@nas.example/", "nas.example"],
+      ["https://social.example/@sam", "social.example/@sam"],
+      ["http://nas.example:5000/@sam", "nas.example"],
+      ["http://nas.example:5000/inbox/sam@shop.example", "nas.example"],
+      ["https://[::1]:8080/inbox/sam@shop.example", "[::1]"],
+      ["https://sam:pw@nas.example/inbox/sam@shop.example", "Website hidden, as there might be a password in it"],
+      ["android://key==@com.shop.app/", "key==@com.shop.app"],
+    ] as const) expect(shownAddress(url)).toBe(shown);
+  });
+});
+
+describe("one tap never bins an address that holds something else", () => {
+  test.each([
+    ["a password", "https://bob:other-secret@shop.example/", "https://shop.example/"],
+    ["another password", "https://bob:one@shop.example/", "https://bob:two@shop.example/"],
+    ["a username", "https://bob@shop.example/", "https://shop.example/"],
+    ["another folder on a file server", "ftp://files.example/company-b", "ftp://files.example/company-a"],
+    ["another kind of address", "ftp://files.example/", "https://files.example/"],
+    ["another user on a computer", "ssh://root@box.example", "ssh://admin@box.example"],
+  ])("%s", async (_, copy, kept) => {
+    const items = parseBitwardenJson(bitwarden([{ uri: kept, notes: "Kept" }, { uri: copy }]), "a.json").items;
+    expect((await binCopies(items)).bins).toEqual([]);
+    const same = parseBitwardenJson(bitwarden([{ uri: copy, notes: "Kept" }, { uri: copy }]), "a.json").items;
+    expect((await binCopies(same)).bins).toHaveLength(1);
+  });
+
+  test("two copies of a phone app still match, whatever its key is", async () => {
+    const items = parseBitwardenJson(bitwarden([{ uri: "android://one@com.shop.app/" }, { uri: "android://two@com.shop.app/" }]), "a.json").items;
+    expect((await binCopies(items)).bins).toHaveLength(1);
+  });
+});
+
+test("a Bitwarden file with something in it that isn't text is left out, because it would be read as blank", async () => {
+  const [login] = JSON.parse(bitwarden([{}])).items;
+  const file = (item: object) => load("a.json", JSON.stringify({ encrypted: false, folders: [], items: [item] }));
+  for (const odd of [
+    { ...login, notes: 1234 }, { ...login, notes: { pin: 1234 } }, { ...login, name: 5 }, { ...login, login: { ...login.login, uris: [{ uri: 5 }] } },
+    { ...login, login: { ...login.login, uris: ["https://shop.example"] } }, { ...login, login: { ...login.login, uris: { uri: "https://shop.example" } } },
+    { ...login, login: { ...login.login, uris: [["https://shop.example"]] } },
+  ]) {
+    const { items, warnings } = await file(odd);
+    expect(items).toEqual([]);
+    expect(warnings.join()).toContain("was left out");
+  }
+  for (const fine of [{ ...login, notes: null }, { ...login, login: { ...login.login, uris: null } }, { ...login, login: { username: "sam" } }, { ...login, login: { ...login.login, uris: [{ match: null, uri: null }, null] } }]) {
+    expect((await file(fine)).items).toHaveLength(1);
+  }
 });

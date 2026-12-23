@@ -1,6 +1,6 @@
 import type { ParseResult, VaultItem } from "../types";
 import { extractEmailDomain, getCanonicalDomain } from "../utils/domain";
-import { keyOf, stableItemId } from "../utils/hash";
+import { folderIdFor, keyOf, OUR_FOLDER, stableItemId } from "../utils/hash";
 import { checkCount, readJson, TooMuchInFile } from "../utils/limits";
 
 interface BitwardenFolder {
@@ -24,14 +24,20 @@ interface BitwardenItemRaw {
   [key: string]: unknown;
 }
 
+const isTextOrNothing = (value: unknown) => value === undefined || value === null || typeof value === "string";
+const isAddress = (one: unknown) => one === null || (typeof one === "object" && !Array.isArray(one) && isTextOrNothing((one as { uri?: unknown }).uri));
+
 /** Other apps have a list called items too, so check these really are Bitwarden's before trusting any of them. */
 function isBitwardenItem(value: unknown): value is BitwardenItemRaw {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const { type, login } = value as BitwardenItemRaw;
+  const { type, login, name, notes } = value as BitwardenItemRaw;
   if (!Number.isInteger(type)) return false;
   if (type !== 1) return true;
   if (!login || typeof login !== "object" || Array.isArray(login)) return false;
-  return [login.username, login.password, login.totp].every((v) => v === undefined || v === null || typeof v === "string");
+  // Anything here that isn't text would be read as blank, and then it could be lost without a word
+  const uris = login.uris ?? [];
+  if (!Array.isArray(uris) || !uris.every(isAddress)) return false;
+  return [name, notes, login.username, login.password, login.totp].every(isTextOrNothing);
 }
 
 function asString(value: unknown): string {
@@ -90,10 +96,16 @@ export function parseBitwardenJson(rawText: string, fileName: string): ParseResu
 
   const folderMap = new Map<string, string>();
   const folders: BitwardenFolder[] = [];
+  // Older versions of Keytidy gave folders in two different files the same id, so the ones we made get a new one
+  const newIds = new Map<string, string>();
   if (Array.isArray(parsed.folders)) {
     for (const f of parsed.folders) {
       if (f && typeof f === "object" && typeof (f as Record<string, unknown>).id === "string" && typeof (f as Record<string, unknown>).name === "string") {
         const folder = { id: (f as Record<string, unknown>).id as string, name: (f as Record<string, unknown>).name as string };
+        if (folder.id.startsWith(OUR_FOLDER)) {
+          newIds.set(keyOf(folder.id), folderIdFor(folder.name));
+          folder.id = folderIdFor(folder.name);
+        }
         folders.push(folder);
         folderMap.set(keyOf(folder.id), folder.name);
       }
@@ -109,7 +121,8 @@ export function parseBitwardenJson(rawText: string, fileName: string): ParseResu
   const passthroughItems: Record<string, unknown>[] = [];
 
   for (let i = 0; i < rawItems.length; i++) {
-    const raw = rawItems[i]!;
+    const newId = newIds.size > 0 ? newIds.get(keyOf(asString(rawItems[i]!.folderId))) : undefined;
+    const raw = newId ? { ...rawItems[i]!, folderId: newId } : rawItems[i]!;
 
     // Type 1 = Login in Bitwarden schema; preserve non-logins verbatim for lossless JSON export
     if (raw.type !== 1) {

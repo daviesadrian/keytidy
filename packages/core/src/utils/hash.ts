@@ -102,6 +102,19 @@ export async function fingerprintBytes(data: Uint8Array): Promise<string> {
   return Array.from(print, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** A fingerprint of some text, for when the answer is needed straight away. */
+function printOf(text: string): string {
+  const letters = /[\u0100-\uffff]/.test(text) ? new Uint16Array(text.length) : new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) letters[i] = text.charCodeAt(i);
+  const print = Array.from(sha256FallbackBytes(new Uint8Array(letters.buffer)), (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${letters.BYTES_PER_ELEMENT}${print}`;
+}
+
+/** How the ids Keytidy makes for folders start. */
+export const OUR_FOLDER = "kt-folder-";
+/** The id for a new folder, made from its name, so two clean files only share one when the name's the same too. */
+export const folderIdFor = (name: string): string => OUR_FOLDER + printOf(name).slice(0, 33);
+
 const LONGEST_KEY = 500;
 
 /**
@@ -111,10 +124,7 @@ const LONGEST_KEY = 500;
  */
 export function keyOf(text: string): string {
   if (text.length <= LONGEST_KEY) return text;
-  const letters = /[\u0100-\uffff]/.test(text) ? new Uint16Array(text.length) : new Uint8Array(text.length);
-  for (let i = 0; i < text.length; i++) letters[i] = text.charCodeAt(i);
-  const print = Array.from(sha256FallbackBytes(new Uint8Array(letters.buffer)), (b) => b.toString(16).padStart(2, "0")).join("");
-  return `${letters.BYTES_PER_ELEMENT}${print}`.padEnd(LONGEST_KEY + 1, "#");
+  return printOf(text).padEnd(LONGEST_KEY + 1, "#");
 }
 
 /** The same list with any repeats left out. */

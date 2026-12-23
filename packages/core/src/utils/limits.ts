@@ -5,6 +5,8 @@ export const MOST_COLUMNS = 500;
 /** How much text one export can hold. That's about 20,000 ordinary logins. */
 export const MOST_TEXT_MB = 25;
 export const MOST_TEXT = MOST_TEXT_MB * 1024 * 1024;
+/** The most that can go in the notes from one file. Spare columns are written there with a label, so a file full of them grows. */
+export const MOST_NOTES = 30 * 1024 * 1024;
 /** One folder can hold every login, so a very long name would be read thousands of times over. */
 export const LONGEST_FOLDER = 2000;
 export const LONGEST_ID = 200;

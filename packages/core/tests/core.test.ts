@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { crc32 } from "node:zlib";
 import {
   addressEnding,
   classifyVaultItems,
@@ -56,6 +57,7 @@ async function buildZipWithFile(fileName: string, content: string): Promise<Uint
   cv.setUint16(4, 20, true);
   cv.setUint16(6, 20, true);
   cv.setUint16(10, 8, true);
+  cv.setUint32(16, crc32(rawBytes), true);
   cv.setUint32(20, compBytes.length, true);
   cv.setUint32(24, rawBytes.length, true);
   cv.setUint16(28, nameBytes.length, true);

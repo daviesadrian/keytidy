@@ -5,6 +5,8 @@ import { checkCount, MOST_TEXT, MOST_TEXT_MB, readJson } from "../utils/limits";
 
 const TOO_BIG = `The logins inside come to more than ${MOST_TEXT_MB} MB.`;
 
+const DAMAGED = "The file is damaged, so export it from 1Password again.";
+
 /** How much is handed over to be unpacked at once. A browser unpacks all of it before anybody can say stop. */
 const ONE_HELPING = 16_384;
 
@@ -48,6 +50,19 @@ async function inflateRawBounded(payload: Uint8Array, maxBytes: number): Promise
   return out;
 }
 
+const CRC_TABLE = Int32Array.from({ length: 256 }, (_, i) => {
+  let value = i;
+  for (let bit = 0; bit < 8; bit++) value = value & 1 ? (value >>> 1) ^ 0xedb88320 : value >>> 1;
+  return value;
+});
+
+/** The checksum every zip file keeps for what's inside it, which shows if any of it has been damaged since. */
+function crc32(data: Uint8Array): number {
+  let crc = -1;
+  for (let i = 0; i < data.length; i++) crc = CRC_TABLE[(crc ^ data[i]!) & 0xff]! ^ (crc >>> 8);
+  return ~crc >>> 0;
+}
+
 /**
  * Minimal, zero-dependency, bounds-checked ZIP central-directory reader using
  * native Web `DecompressionStream("deflate-raw")`. Stops unpacking once there's
@@ -82,6 +97,7 @@ async function extractZipEntryText(bytes: Uint8Array, targetFileName: string): P
     if (cursor + 46 > bytes.length || view.getUint32(cursor, true) !== 0x02014b50) break;
 
     const method = view.getUint16(cursor + 10, true);
+    const checksum = view.getUint32(cursor + 16, true);
     const compressedSize = view.getUint32(cursor + 20, true);
     const uncompressedSize = view.getUint32(cursor + 24, true);
     const nameLength = view.getUint16(cursor + 28, true);
@@ -120,14 +136,14 @@ async function extractZipEntryText(bytes: Uint8Array, targetFileName: string): P
       if (payload.byteLength > MOST_TEXT) {
         return { text: null, error: TOO_BIG };
       }
-      return { text: strict.decode(payload) };
+      return crc32(payload) === checksum ? { text: strict.decode(payload) } : { text: null, error: DAMAGED };
     }
     if (method === 8) {
       const inflated = await inflateRawBounded(payload, MOST_TEXT);
       if (!inflated) {
         return { text: null, error: `The logins inside are damaged, or they come to more than ${MOST_TEXT_MB} MB.` };
       }
-      return { text: strict.decode(inflated) };
+      return crc32(inflated) === checksum ? { text: strict.decode(inflated) } : { text: null, error: DAMAGED };
     }
     return { text: null, error: `Unsupported ZIP compression method (${method}).` };
   }
@@ -156,6 +172,12 @@ function isBlank(v: unknown): boolean {
   if (Array.isArray(v)) return v.every(isBlank);
   return typeof v === "object" && Object.values(v).every(isBlank);
 }
+
+/** Websites give their boxes names like user[password], so a name with "user" in it isn't always the username. */
+const holdsSecret = (box: Bag): boolean => {
+  const name = asStr(box.name).replace(/([a-z])([A-Z])/g, "$1 $2"); // userPin is two words
+  return box.designation === "password" || box.fieldType === "P" || /pass|pwd|secret|token|verif|(^|[^a-z])(pin|pw|otp)([^a-z]|$)/i.test(name);
+};
 
 /** Boxes people type in. The rest are buttons and tick boxes saved from the sign in page. */
 const TYPED_BOXES = new Set(["T", "E", "U", "N", "P", "A", "TEL"]);
@@ -295,7 +317,7 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
 
         const username =
           asStr(loginFields.find((f) => f.designation === "username")?.value) ||
-          asStr(loginFields.find((f) => /user|email/i.test(asStr(f.name)))?.value);
+          asStr(loginFields.find((f) => /user|email/i.test(asStr(f.name)) && !holdsSecret(f) && asStr(f.value).trim())?.value);
         const rawPw =
           loginFields.find((f) => f.designation === "password")?.value ??
           loginFields.find((f) => /pass/i.test(asStr(f.name)))?.value;

@@ -36,7 +36,7 @@ It's a single web page that you save to your computer. There's no account, no se
 | **Junk** | Sign-up pages, password reset links, test sites and your router. Some could be your only login for that site, so have a look first. |
 | **Everyday** | Everything else. |
 
-Keytidy can bin exact copies in one go. It only does that when the login you're keeping is for the same website, username, password and 2FA code, and has everything else the copy holds, notes and passkeys included. If a copy has anything extra, it stays, and you decide. The name, the folder and settings like favourites can be different, because each app has its own. So can the page, if it's only a sign in page. Capital letters in a username are ignored, and so are the parts of an address that only say who's signing in, where you came from or where to go next. An address like `portal.example/company-a` counts as something extra.
+Keytidy can bin exact copies in one go. It only does that when the login you're keeping is for the same website, username, password and 2FA code, and has everything else the copy holds, notes and passkeys included. If a copy has anything extra, it stays, and you decide. The name, the folder and settings like favourites can be different, because each app has its own. So can the page, if it's only a sign in page. Capital letters in a username are ignored, and so are the parts of an address that only say where you came from or where to go next. An address like `portal.example/company-a` counts as something extra, and so does one with a username or password in it.
 
 There's also a filter for weak passwords, and for passwords you've used on more than one website.
 
@@ -139,7 +139,7 @@ So you can take a break and come back, your browser remembers the choices you've
 
 Your choices only come back for the same files, so a newer export starts fresh. If you had several open when you binned something, add all of them again before you bin anything else. Until you do, that login goes back to Keep, because the copy you were keeping might be in the missing one. If you carry on without it, you'll need to choose those again.
 
-The files you download are different. A clean `.json` or `.csv` has your passwords in it, because your password manager needs them. The checklist lists websites and usernames, but no passwords. The 1Password script has names, usernames and websites, but no passwords.
+The files you download are different. A clean `.json` or `.csv` has your passwords in it, because your password manager needs them. The checklist and the 1Password script have names, usernames and websites in them, but no passwords. If a web address has a password inside it, that part is left out. The one thing Keytidy can't spot is a password somebody has typed into the name or username box, so have a look before you share either of them.
 
 ## Cleaning up inside 1Password
 

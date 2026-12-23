@@ -1,4 +1,4 @@
-import { clip, describeExtras, isSafeHttpUrl, shownAddress, type ClassifiedItem, type DecisionRecord, type TriageAction } from "../../core/src/index";
+import { clip, describeExtras, HIDDEN_SIGN_IN, isSafeHttpUrl, shownAddress, type ClassifiedItem, type DecisionRecord, type TriageAction } from "../../core/src/index";
 import { ExternalIcon } from "./icons";
 
 const CHOICES: { action: TriageAction; label: string }[] = [
@@ -90,8 +90,12 @@ export function LoginRow({ ci, choice, inGroup, ending, marked, folder, onMark, 
           </p>
           {ending !== undefined && (
             <p className="kt-item-worry">
-              {ending ? `This address ends in ${ending}, and` : "This address has nothing extra on the end, but"} another one like it
-              is different. They could be two separate accounts.
+              {ending === HIDDEN_SIGN_IN
+                ? "This address might have a password in it, so part of it is hidden, and"
+                : ending
+                  ? `This address ends in ${ending}, and`
+                  : "This address has nothing extra on the end, but"}{" "}
+              another one like it is different. They could be two separate accounts.
             </p>
           )}
           {facts.length > 0 && <p className="kt-item-fact">{facts.join(" ")}</p>}

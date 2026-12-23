@@ -79,15 +79,49 @@ function isTooLong(url: string): boolean {
 /** Past this, what's after the website in an address isn't taken apart, because Chrome can take minutes over it. */
 export const LONGEST_READ = 5000;
 
+const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
+
 /** The address as a browser reads it, or nothing when it can't be a real one. */
 export function readUrl(rawUrl: string): URL | null {
   const url = rawUrl.trim();
   if (isTooLong(url)) return null;
   try {
-    return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`);
+    return new URL(SCHEME.test(url) ? url : `https://${url}`);
   } catch {
     return null;
   }
+}
+
+/** Whether it's a phone app. What's in front of the @ in one of those is the app's own key, and never a password. */
+export const isAppAddress = (url: string): boolean => APP_ADDRESS.test(url.trim());
+
+// Browsers count \ as / in the addresses they know about, and only in those
+const USES_BACKSLASH = /^((https?|ftp|wss?|file):|$)/i;
+
+/**
+ * An address in the parts the page needs. Some have a username and password in front of the website, as in
+ * https://sam:password@nas.example. That's the sign in part, and it's never shown or put in a file that says it has
+ * no passwords in it.
+ */
+function takeApart(rawUrl: string): { signIn: string; short: string; ending: string } {
+  const url = rawUrl.trim();
+  const scheme = SCHEME.exec(url)?.[0] ?? "";
+  const text = url.slice(scheme.length);
+  const tidy = (front: string) => (scheme ? front.replace(/^www\./i, "") : front).replace(/\/$/, "");
+  let start = 0;
+  if (!isAppAddress(url)) {
+    const name = (USES_BACKSLASH.test(scheme) ? /^[/\\]*[^/\\?#]*/ : /^\/*[^/?#]*/).exec(text)![0];
+    start = name.lastIndexOf("@") + 1;
+    // A password with a / or # in it stops this being a proper address, and runs on past where the website should end
+    if (/[:@]/.test(name) && !readUrl(url)) start = text.lastIndexOf("@") + 1;
+    // Some still read as one, so https://sam:P@ss#1@nas.example looks like a website called ss. When there's no telling, hide it
+    else if (name.includes(":") && text.includes("@", name.length))
+      return { signIn: text, short: start > 0 ? "" : tidy(name.replace(/:\d*$/, "")), ending: "" };
+  }
+  const rest = text.slice(start);
+  const at = rest.search(/[?#]/);
+  const [front, ending] = at < 0 ? [rest, ""] : [rest.slice(0, at), rest.slice(at)];
+  return { signIn: text.slice(0, start), short: tidy(front), ending };
 }
 
 export function extractHost(rawUrl: string, parsed = readUrl(rawUrl)): string {
@@ -99,7 +133,7 @@ export function extractHost(rawUrl: string, parsed = readUrl(rawUrl)): string {
     return (name.length > LONGEST_HOST ? name : name.split(".").filter(Boolean).reverse().join(".")).toLowerCase();
   }
   if (parsed) return parsed.hostname.toLowerCase().replace(/\.$/, "");
-  return /^[^/]*/.exec(trimmed.replace(/^[a-z]+:\/\//i, ""))![0].replace(/:\d+$/, "").toLowerCase();
+  return /^[^/\\]*/.exec(takeApart(trimmed).short)![0].replace(/:\d+$/, "").toLowerCase();
 }
 
 // A Map, because a plain object also answers to names it was never given, such as "constructor"
@@ -120,6 +154,8 @@ function siteOf(host: string): string {
  * two companies on .com.hk, or two shops on the same shop builder, are never taken for one.
  */
 export function getCanonicalDomain(rawUrl: string): string {
+  const { signIn, short } = takeApart(rawUrl);
+  if (signIn && !short) return ""; // what looks like the website could be part of a password
   const host = extractHost(rawUrl);
   if (!host) return "";
   const site = siteOf(host);
@@ -208,25 +244,27 @@ export function normalizeUsername(username: string): string {
   return username.trim().toLowerCase();
 }
 
-/** An address without the parts nobody reads. Reset links can hold a long code, so everything after ? or # goes. */
-export const shortAddress = (url: string): string =>
-  url.replace(/^[a-z][a-z0-9+.-]*:\/\/(www\.)?/i, "").replace(/[?#].*$/s, "").replace(/\/$/, "");
-
 /** Keeps something very long from filling the screen. */
 export const clip = (text: string, most = 300): string => (text.length > most ? `${text.slice(0, most)}...` : text);
 
 /** The part of an address there's room for on the screen. */
-export const shownAddress = (url: string): string => clip(shortAddress(url));
+export function shownAddress(url: string): string {
+  const { signIn, short } = takeApart(url);
+  return signIn && !short ? "Website hidden, as there might be a password in it" : clip(short);
+}
 
 const SECRET_NAME = /token|code|key|secret|reset|otp|pass|pwd|sig|auth|session|sid|ticket|hash|nonce|state|verif|confirm|invite/i;
 const looksSecret = (value: string) => value.length > 24 || (value.length >= 12 && /\d/.test(value));
 
-/** What shownAddress leaves off, with anything that could be a reset code swapped for the word hidden. */
+/** What addressEnding says when the difference is in front of the website. */
+export const HIDDEN_SIGN_IN = "(a username or password, hidden)";
+
+/** What shownAddress leaves off, with anything that could be a password or a reset code swapped for the word hidden. */
 export function addressEnding(url: string): string {
-  if (shownAddress(url) !== shortAddress(url)) return "(too long to show)";
-  const at = url.search(/[?#]/);
-  if (at < 0) return "";
-  const ending = url.slice(at).replace(/[^?#&]+/g, (part) => {
+  const { signIn, short, ending: all } = takeApart(url);
+  if (signIn) return HIDDEN_SIGN_IN;
+  if (clip(short) !== short) return "(too long to show)";
+  const ending = all.replace(/[^?#&]+/g, (part) => {
     const equals = part.indexOf("=");
     const name = part.slice(0, equals + 1);
     const value = part.slice(equals + 1);
@@ -241,17 +279,20 @@ export function addressEnding(url: string): string {
  * Without this, /login?tenant=a and /login?tenant=b look like copies, and somebody could bin one they need.
  */
 export function differentEndings(items: { id: string; url: string; username: string }[]): Map<string, string> {
-  const alike = new Map<string, typeof items>();
+  const alike = new Map<string, { item: (typeof items)[number]; rest: string }[]>();
   for (const item of items) {
-    const key = `${shownAddress(item.url).toLowerCase()} ${normalizeUsername(item.username)}`;
-    addTo(alike, keyOf(key), item);
+    const { signIn, short, ending } = takeApart(item.url);
+    const shown = clip(short);
+    addTo(alike, keyOf(`${shown.toLowerCase()} ${normalizeUsername(item.username)}`), {
+      item,
+      rest: keyOf(JSON.stringify([signIn, shown === short ? "" : short, ending])),
+    });
   }
   const endings = new Map<string, string>();
   for (const group of alike.values()) {
     if (group.length < 2) continue;
-    const rest = (url: string) => (shownAddress(url) === shortAddress(url) ? "" : shortAddress(url)) + (/[?#].*$/s.exec(url)?.[0] ?? "");
-    if (new Set(group.map((item) => keyOf(rest(item.url)))).size < 2) continue;
-    for (const item of group) endings.set(item.id, addressEnding(item.url));
+    if (new Set(group.map(({ rest }) => rest)).size < 2) continue;
+    for (const { item } of group) endings.set(item.id, addressEnding(item.url));
   }
   return endings;
 }

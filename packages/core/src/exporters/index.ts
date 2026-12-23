@@ -1,7 +1,7 @@
 import type { ClassifiedItem, ClosureDifficulty, DecisionRecord, VaultItem } from "../types";
 import { archiveChecker } from "../triage/safeBin";
-import { withoutEnding } from "../utils/domain";
-import { isSafeHttpUrl, keyOf } from "../utils/hash";
+import { shownAddress, withoutEnding } from "../utils/domain";
+import { folderIdFor, isSafeHttpUrl, keyOf } from "../utils/hash";
 import { addTo, LONGEST_ID, once } from "../utils/limits";
 
 function escapeCsvCell(value: string): string {
@@ -178,14 +178,12 @@ export function exportBitwardenJson(
   // The first of each name wins. A very long id would be written out again for every login moved there, and real ones have 36 letters
   const idByName = new Map([...folders.values()].reverse().flatMap((f) => (f.id.length <= LONGEST_ID ? [[folderKey(f.name), f.id]] : [])));
 
-  let lastFolder = folders.size;
   const ensureFolderId = (name: string): string => {
     const key = folderKey(name);
     const known = idByName.get(key);
     if (known !== undefined) return known;
-    let id = "";
-    do id = `kt-folder-${++lastFolder}-${key.slice(0, 60).replace(/[^a-z0-9]+/g, "-")}`;
-    while (folders.has(id)); // a clean file that's been opened again already has some of these
+    let id = folderIdFor(name.trim());
+    while (folders.has(id)) id = folderIdFor(id); // only if somebody has made a file to clash with it
     folders.set(id, { id, name: name.trim() });
     idByName.set(key, id);
     return id;
@@ -282,9 +280,19 @@ const LOOKS_EMPTY = /^[\p{C}\p{Z}\u2800\u3164]*$/u;
 // The next two do what the script does to the same text
 // eslint-disable-next-line no-control-regex
 const tidied = (text: string) => withoutEnding(text.replace(/[\x00-\x1f]/g, " "), / /).replace(/^ +/, "");
-const websiteIn = once((item: VaultItem) =>
-  tidied(item.url).replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/[/?#].*$/s, "").replace(/^.*@/s, "").replace(/[A-Z]/g, (ch) => ch.toLowerCase()),
-);
+/**
+ * The website in an address, and nothing else that's in it. Some have a password in them, and this goes in the script,
+ * so if there's any doubt about which part is the website it's left blank.
+ */
+const websiteIn = once((item: VaultItem) => {
+  const address = tidied(item.url).replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+  const end = address.search(/[/?#]/);
+  const name = end < 0 ? address : address.slice(0, end);
+  if (end >= 0 && /[:@]/.test(name) && address.includes("@", end)) return "";
+  const website = name.slice(name.lastIndexOf("@") + 1);
+  if (!/^([^:]*|\[[\da-f:.]*\])(:\d*)?$/i.test(website)) return "";
+  return website.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+});
 
 /** What has to match before the script touches anything. */
 function whoItIs(item: VaultItem): string {
@@ -316,11 +324,16 @@ const READ_LOGINS = String.raw`read_logins() {
       }
       return out s
     }
-    function website(s) {
+    function website(s,    rest) {
       gsub(/^ +| +$/, "", s)
       sub("^[A-Za-z][A-Za-z0-9+.-]*://", "", s)
-      sub("[/?#].*$", "", s)
+      if (match(s, "[/?#]")) {
+        rest = substr(s, RSTART)
+        s = substr(s, 1, RSTART - 1)
+        if (s ~ "[:@]" && index(rest, "@")) return ""
+      }
       sub("^.*@", "", s)
+      if (s !~ "^([^:]*|[[][0-9A-Fa-f:.]*[]])(:[0-9]*)?$") return ""
       return tolower(s)
     }
     BEGIN { RS = "\"" }
@@ -664,7 +677,7 @@ export function exportCloseFirstChecklistHtml(
       return `
       <tr>
         <td><input type="checkbox" ${done ? "checked" : ""} /></td>
-        <td><strong>${escapeHtml(ci.item.title)}</strong><br/><span class="muted">${escapeHtml(ci.item.canonicalDomain || ci.item.url)}</span></td>
+        <td><strong>${escapeHtml(ci.item.title)}</strong><br/><span class="muted">${escapeHtml(ci.item.canonicalDomain || shownAddress(ci.item.url))}</span></td>
         <td>${escapeHtml(ci.item.username || "None")}</td>
         <td><span class="badge badge-${escapeHtml(guide?.difficulty ?? "medium")}">${escapeHtml(difficulty)}</span></td>
         <td>${safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Open their page</a>` : "Look in your account settings"}<br/><span class="muted">${escapeHtml(note)}</span></td>
