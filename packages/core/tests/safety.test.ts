@@ -28,6 +28,7 @@ import {
   type DecisionRecord,
   type VaultItem,
 } from "../src/index";
+import { MOST_ADDRESSES } from "../src/utils/limits";
 
 // Some of these run the script for real several times, which is slow on a busy computer
 setDefaultTimeout(60_000);
@@ -423,6 +424,10 @@ describe("files from other apps", () => {
     expect(items[2]).toMatchObject({ username: "sammy", _fullNotes: "Email: sam@example.com" });
     expect(items[0]!._extras).toBeUndefined();
     expect(warnings.join()).toContain("Left out 1 row");
+    // Nobody has a list this long, and one with nothing but brackets in it can use up the computer's memory
+    const long = parseCsvExport(`name,url,username,password,autofillUrls\nShop,https://a.example,sam,pw-1,"[${`""https://a.example"",`.repeat(MOST_ADDRESSES)}""""]"`, "proton.csv");
+    expect(long.items[0]).toMatchObject({ url: "https://a.example", _extras: ["extra columns"] });
+    expect(long.warnings.join()).toContain("autofillurls");
   });
 
   test("Dashlane keeps the 2FA code from either column, and says what it can't carry", () => {
@@ -554,6 +559,13 @@ describe("files from other apps", () => {
     expect(await extras({ details: { ...opLogin().details, notesPlain: 1234 } })).toEqual(["extra details"]);
     expect(await extras({ overview: { title: "Shop", url: 1234 } })).toEqual(["extra details"]);
     expect(await extras({ details: { loginFields: { name: "username", value: "sam" } } } as never)).toEqual(["extra details"]);
+    const sections = (held: unknown) => ({ details: { ...opLogin().details, sections: held } }) as never;
+    for (const odd of [[{ fields: [{ title: "PIN", value: "1234" }] }], [{ fields: { title: "PIN" } }], [{ fields: ["1234"] }], ["1234"], "1234"]) {
+      expect(await extras(sections(odd))).toEqual(["extra details"]);
+    }
+    for (const empty of [[{ fields: [{ title: "PIN", value: "" }] }], [{ title: "More", name: "more" }], [{ fields: null }], [null], []]) expect(await extras(sections(empty))).toBeUndefined();
+    expect(await extras({ details: { loginFields: [...opLogin().details.loginFields, "1234"] } } as never)).toEqual(["extra details"]);
+    expect(await extras({ overview: { title: "Shop", url: "https://shop.example", urls: "https://other.example" } } as never)).toEqual(["extra details"]);
   });
 });
 
@@ -811,6 +823,7 @@ describe("the 1Password script, run for real against a stand-in", () => {
     test("a name can't hide what it says with marks that flip the text or move the cursor", async () => {
       const odd = { ...op("a", "pw"), overview: { title: "Shop\u202Eknab\u009B2J\u2028!", url: "https://shop.example" } };
       expect(run([], "", (await plan([odd], [], ["a"])).script, [{ ...shop("a"), title: odd.overview.title }]).said).toContain("[PREVIEW] Shop knab 2J ! (sam, shop.example)\n");
+      expect((await plan([odd], [], ["a"])).script).not.toMatch(/[\u202E\u009B\u2028]/); // nor in the file, if somebody opens it to check
     });
 
     test("the plan names each login before the command", async () => {
@@ -1088,12 +1101,41 @@ describe("the 1Password script, run for real against a stand-in", () => {
       ["no address, when 1Password's has a port and an @", "", "https://bank.example:443/@y"],
       ["no address, when 1Password's makes no sense", "", "https://bank.example:x/"],
       ["two that make no sense", "https://sam:x/1@old-forum.example", "https://sam:x/1@bank.example"],
+      ["one slash", "https:/old-forum.example", "https:/bank.example"],
+      ["backslashes in both", "https:\\\\old-forum.example\\a", "https:\\\\bank.example\\b"],
+      ["the start of an address twice", "https://https//old-forum.example", "https://https//bank.example"],
+      ["a backslash in 1Password's", "https://old-forum.example/", "ssh://old-forum.example\\@bank.example"],
+      ["a shared folder in 1Password's", "https://corp", "smb://CORP\\sam@bank.example/share"],
+      ["a file in 1Password's", "https://users", "file:///Users/sam/bank.html"],
+      ["a / in a phone app's key", "android://key/a@old-forum.example/", "android://key/b@bank.example/"],
+      ["a tab in 1Password's", "old forum.example", "https://old\tforum.example/"],
     ])("an address can't be made to pass for another one with %s", async (_, inFile, held) => {
       const live: Live = { ...shop("bank"), ...(held === null ? { urls: undefined } : at(held)) };
       for (const action of ["bin", "move"] as const) {
         const { script } = await planFor([{ ...login("bank", "Shop"), overview: { title: "Shop", url: inFile } }], action);
         expect(changes(run(["--apply"], "Old Work", script, [live]).calls)).toEqual([]);
       }
+    });
+
+    test("the script only gives 1Password's address a website when it's sure which one it is", async () => {
+      const sure = [
+        "https://bank.example/", "HTTPS://sam:pw@Bank.example:8080/a", "bank.example", "ssh://sam@bank.example:22", "https://bank.example/@old.example", "https://bank.example?u=https://old.example/",
+        "android://key==@bank.example/", "  https://bank.example#old.example ", "ftp://bank.example",
+      ];
+      const unsure = [
+        "https:/bank.example", "https:bank.example", "https:///bank.example", "//bank.example", "https:\\\\bank.example\\old.example", "https:443/bank.example", "https:/\\bank.example", "http://\\bank.example",
+        "ssh://old.example\\@bank.example", "https://old.example\\@bank.example", "smb://OLD\\sam@bank.example/a", "https://bank.example/old\\a", "file:///old.example/bank.example", "ssh:///old.example@bank.example",
+        "https://https://bank.example", "https://http//bank.example", "https://HTTPS:443/bank.example", "wss://ftp//bank.example", "view-source:https://bank.example", "blob:https://bank.example/a",
+        "android://old.example/a@bank.example", "AndroidApp://old.example?a@bank.example", "iosapp://old.example#@bank.example", "https://old.example:1/@bank.example", "https://sam@old.example#@bank.example",
+        "https://old.example:/bank.example", "https://ba\tnk.example", "https://old.example https://bank.example", "https://old.example, bank.example", "mailto:old@bank.example", "https://", "https://?bank.example",
+      ];
+      const { script } = await planFor([login("bank", "Bank")], "bin");
+      const reader = script.slice(script.indexOf("read_logins() {"), script.indexOf("# is_there"));
+      const list = listed([...sure, ...unsure].map((href, i) => ({ ...shop(`id${i}`), ...at(href) })), 2);
+      const read = Bun.spawnSync(["/bin/bash", "-c", `${reader}\nread_logins`], { stdin: Buffer.from(list) });
+      const websites = new TextDecoder().decode(read.stdout).trim().split("\n").map((line) => line.split("\t")[3]);
+      expect(websites.slice(0, sure.length).map((website) => website!.replace(/^android:\/\/|:\d+$/g, ""))).toEqual(sure.map(() => "bank.example"));
+      expect(websites.slice(sure.length)).toEqual(unsure.map(() => "?"));
     });
 
     test("a login it relies on isn't counted when there's no telling which website it's for", async () => {
@@ -1109,13 +1151,15 @@ describe("the 1Password script, run for real against a stand-in", () => {
         "file:///Users/hush", "https://sam:hush#2@shop.example/", "https://sam:hush/2@shop.example/", "https://sam:hush?2@shop.example/", "sam:hush@nas:99999",
         "https://sam:12345#hush@nas.example/", "https://sam:hush@shop.example/@sam", "https://sam:hu@sh/hush@shop.example/", "https://sam:hush", "sam:hush", "sam:hush%40nas.example",
         "https://sam:hush%40nas.example/", "https://sam%3Ahush%40nas.example/", "https://nas:5000/sam@shop.example", "https:/sam:hush@shop.example/", "https:sam:hush@shop.example",
-        "https://shop.example\t/a\nb", "mailto:sam@shop.example", "https://[fe80::1%25en0]/", "?hush",
+        "https://shop.example\t/a\nb", "mailto:sam@shop.example", "https://[fe80::1%25en0]/", "?hush", "//shop.example/a", "https:///sam:hush@shop.example/", "My Shop",
+        "https://shop.example\\@other.example/", "https://CORP\\sam:hush@shop.example/", "https:\\\\shop.example\\a", "https://shop.example/a\\b", "https://sam:hush@a b.example/",
+        "https:/shop.example", "https://https://shop.example/", "https://https//shop.example/", "android://hush/a@com.shop.app/", "\u0001https://shop.example/",
       ];
       const addresses = [
         "https://Shop.Example/Path?token=hush#hush", "HTTP://shop.example:8080", "https://hush:hush@shop.example/", "shop.example/login?hush", "", "http://caffè.example/é",
-        "https://例え.jp/?q=hush", "//shop.example/a", "android://hush@com.shop.app/", "https://shop.example\\@other.example/", "https://a\"b'c$(touch pwned)`d.example/",
-        "https://sam:hush@a b.example/", "https://[::1]:8080/hush", "https://shop.example/@sam", "https:///sam:hush@shop.example/", "https://CORP\\sam:hush@shop.example/",
-        "https://\u202Eflipped.example\u200F/", "https://a b.example/ c", "https://<shop>&co.example/", "https://Straße.example./", "My Shop", "https:\\\\shop.example\\a",
+        "https://例え.jp/?q=hush", "android://hush@com.shop.app/", "https://a\"b'c$(touch\u00A0pwned)$(touch${IFS}pwned)`d.example/",
+        "https://[::1]:8080/hush", "https://shop.example/@sam", "ssh://sam:hush@shop.example:22", "https://sam:hush@b.example/",
+        "https://\u202Eflipped.example\u200F/", "https://a.example/ c", "https://<shop>&co.example/", "https://Straße.example./",
       ];
       const held = [...addresses, ...unclear].map((url, i) => ({ ...login(`id${i}`, "Shop"), overview: { title: "Shop", url } }));
       const all = (await load("a.1pux", onePassword(held))).items;
@@ -1320,6 +1364,8 @@ describe("a password never turns up where it shouldn't", () => {
       ["https://shop.example/login;id=1", "shop.example/login"],
       ["https://shop.example/a/id=1/b", "shop.example/a"],
       ["My Shop", "My Shop"],
+      ["https://sam:49210387", "Website hidden, as there might be a password in it"],
+      ["https://nas.example:49210", "nas.example:49210"],
     ] as const) expect(shownAddress(url)).toBe(shown);
   });
 

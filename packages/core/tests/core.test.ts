@@ -537,6 +537,7 @@ describe("logins that would look the same on screen", () => {
       ["https://x.example/a?team=sam@abc", "?team=(hidden)"],
       ["https://x.example/a?abc=sam:abc@y", "(hidden)"],
       ["https://x.example/#/north", "#/north"],
+      ["https://x.example/#/x/4f9a77c21be04f9a", "#(hidden)"],
       ["https://x.example/?averyveryverylongcodewithnonumbersinit", "?(hidden)"],
     ] as const) expect(addressEnding(url)).toBe(shown);
     expect(differentEndings([login("a", "https://x.example/r?token=abc"), login("b", "https://x.example/r?token=def")]).size).toBe(2);

@@ -446,6 +446,11 @@ describe("a nasty file can't freeze the page", () => {
     expect(warnings[0]!.length).toBeLessThan(300);
   });
 
+  test("quote marks and brackets in a note aren't counted as boxes", async () => {
+    const notes = `"${"[".repeat(500)}\\"${"{".repeat(500)}\\`;
+    expect((await load("a.json", bitwarden(1, () => ({ notes })))).items[0]!._fullNotes).toBe(notes);
+  });
+
   test("the most it takes still opens", async () => {
     expect((await load("a.csv", HEAD + "a,https://shop.example,sam,pw,\n".repeat(MANY))).items).toHaveLength(MANY);
   });

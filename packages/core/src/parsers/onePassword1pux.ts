@@ -209,13 +209,20 @@ function findExtras(details: Bag | undefined, overview: Bag | undefined, usernam
     if (typed && value.trim() && value !== username && (value !== password || couldBeUsername(box))) found.add("extra fields");
     if (typeof box.value !== "string" && !isBlank(box.value)) found.add("extra fields");
   }
-  for (const many of [details?.loginFields, details?.sections]) if (!Array.isArray(many) && !isBlank(many)) found.add("extra details");
+  const sections = list(details?.sections);
+  for (const many of [details?.loginFields, overview?.urls, details?.sections, ...sections.map((section) => section.fields)]) {
+    const unread = Array.isArray(many) ? many.filter((one) => !isBag(one)) : many;
+    if (!isBlank(unread)) found.add("extra details"); // not written the way 1Password does it
+  }
   for (const text of [details?.notesPlain, overview?.title, overview?.url]) if (typeof text !== "string" && !isBlank(text)) found.add("extra details");
 
   let codes = 0;
-  for (const section of list(details?.sections)) {
+  for (const section of sections) {
     for (const field of list(section.fields)) {
-      if (!isBag(field.value)) continue;
+      if (!isBag(field.value)) {
+        if (!isBlank(field.value)) found.add("extra details");
+        continue;
+      }
       for (const [kind, held] of Object.entries(field.value)) {
         if (isBlank(held)) continue;
         if (kind === "file") found.add("attachments");

@@ -274,8 +274,8 @@ function shellExact(value: string): string {
   return `$'${oneLine.replace(/[\\']/g, "\\$&").replace(odd, asCode)}'`;
 }
 
-/** A name with nothing in it that shows up on the screen. */
-const LOOKS_EMPTY = /^[\p{C}\p{Z}\u2800\u3164]*$/u;
+/** Anything that shows up on the screen. A name without any looks empty. */
+const SHOWS_UP = /[^\p{C}\p{Z}\u2800\u3164]/u;
 
 // The next two do what the script does to the same text
 // eslint-disable-next-line no-control-regex
@@ -283,20 +283,22 @@ const tidied = (text: string) => withoutEnding(text.replace(/[\x00-\x1f]/g, " ")
 /**
  * The website in an address, and nothing else that's in it, because some have a password in them and this goes in the
  * script. It's blank when there's no address. When there's any doubt which website it is, or the page would call it
- * something else, it's null and the login is left out.
+ * something else, it's null and the login is left out. website() in the script goes by the same rules, because the
+ * address 1Password has can be just as odd as the one in the file.
  */
 const websiteIn = once((item: VaultItem): string | null => {
   const address = tidied(item.url);
   if (address === "") return "";
+  if (address.includes("\\")) return null; // some addresses count it as a / and some don't
   const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(address)?.[0] ?? "";
-  const rest = address.slice(scheme.length).replace(/^[/\\]+/, "");
-  const end = rest.search(/[/\\?#]/);
-  const name = end < 0 ? rest : rest.slice(0, end);
-  if (end >= 0 && /[:@]/.test(name) && rest.includes("@", end)) return null;
-  const website = name.slice(name.lastIndexOf("@") + 1);
-  if (!/^([^:]+|\[[\da-f:.]*\])(:\d*)?$/i.test(website)) return null;
   const app = isAppAddress(address) ? scheme : "";
-  if (getCanonicalDomain(address) === "" || extractHost(app + website) !== extractHost(address)) return null;
+  const rest = address.slice(scheme.length);
+  const end = rest.search(/[/?#]/);
+  const name = end < 0 ? rest : rest.slice(0, end);
+  if (end >= 0 && (app || /[:@]/.test(name)) && rest.includes("@", end)) return null;
+  const website = name.slice(name.lastIndexOf("@") + 1);
+  if (!/^([^: ]+|\[[\da-f:.]*\])(:\d+)?$/i.test(website) || /^(https?|ftp|wss?|file)(:\d+)?$/i.test(website)) return null;
+  if (getCanonicalDomain(item.url) === "" || extractHost(app + website) !== extractHost(item.url)) return null;
   if (item._secretPassword && website.endsWith(`:${item._secretPassword}`)) return null; // sam:4921 looks like a port
   return (app + website).replace(/[A-Z]/g, (ch) => ch.toLowerCase());
 });
@@ -331,19 +333,21 @@ const READ_LOGINS = String.raw`read_logins() {
       }
       return out s
     }
-    function website(s,    app, rest) {
+    function website(s,    app, bare, rest) {
       gsub(/^ +| +$/, "", s)
       if (s == "") return ""
+      if (index(s, "\\")) return "?"
       if (match(tolower(s), "^(android|androidapp|iosapp)://")) app = substr(s, 1, RLENGTH)
-      sub("^[A-Za-z][A-Za-z0-9+.-]*://", "", s)
-      sub("^[/\\\\]+", "", s)
-      if (match(s, "[/\\\\?#]")) {
+      bare = !sub("^[A-Za-z][A-Za-z0-9+.-]*://", "", s)
+      if (match(s, "[/?#]")) {
         rest = substr(s, RSTART)
         s = substr(s, 1, RSTART - 1)
-        if (s ~ "[:@]" && index(rest, "@")) return "?"
+        if ((app != "" || s ~ "[:@]") && index(rest, "@")) return "?"
       }
+      if (bare && s ~ ":.*@") return "?"
       sub("^.*@", "", s)
-      if (s !~ "^([^:]+|[[][0-9A-Fa-f:.]*[]])(:[0-9]*)?$") return "?"
+      if (s !~ "^([^: ]+|[[][0-9A-Fa-f:.]*[]])(:[0-9]+)?$") return "?"
+      if (tolower(s) ~ "^(https?|ftp|wss?|file)(:[0-9]+)?$") return "?"
       return tolower(app s)
     }
     BEGIN { RS = "\"" }
@@ -461,7 +465,7 @@ export function exportOnePasswordCliScript(
     if (!actions.has("move") && !actions.has("bin")) continue;
     const item = now ?? rows.at(-1)!;
     if (actions.has("keep") || actions.has("close_first")) left.sameItemKept++;
-    else if (LOOKS_EMPTY.test(item.sourceTitle ?? item.title)) left.noName++;
+    else if (!SHOWS_UP.test(item.sourceTitle ?? item.title)) left.noName++;
     else if (websiteIn(item) === null) left.oddAddress++;
     else if (!fits([item])) left.tooBig++;
     else if (actions.has("move")) {

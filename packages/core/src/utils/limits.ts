@@ -23,7 +23,7 @@ export function checkCount(count: number, most = MOST_LOGINS): void {
 }
 
 /** JSON.parse, but a file that would freeze or crash the page is turned away. */
-export function readJson(text: string): unknown {
+export function readJson(text: string, most = MOST_BOXES): unknown {
   let depth = 0;
   let boxes = 0;
   let inText = false;
@@ -41,9 +41,9 @@ export function readJson(text: string): unknown {
       inText = true;
       from = i + 1;
     } else if (ch === ":") checkCount(last, LONGEST_NAME);
-    else if (ch === ",") checkCount(++boxes, MOST_BOXES);
+    else if (ch === ",") checkCount(++boxes, most);
     else if (ch === "{" || ch === "[") {
-      checkCount(++boxes, MOST_BOXES);
+      checkCount(++boxes, most);
       checkCount(++depth, DEEPEST);
     } else if (ch === "}" || ch === "]") depth--;
   }

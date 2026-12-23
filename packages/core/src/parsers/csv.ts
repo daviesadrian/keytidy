@@ -1,7 +1,7 @@
 import type { ImportSource, ParseResult, VaultItem } from "../types";
 import { clip, extractEmailDomain, getCanonicalDomain } from "../utils/domain";
 import { distinct, keyOf, stableItemId } from "../utils/hash";
-import { checkCount, MOST_BOXES, MOST_COLUMNS, MOST_LOGINS, once } from "../utils/limits";
+import { checkCount, MOST_ADDRESSES, MOST_BOXES, MOST_COLUMNS, MOST_LOGINS, once, readJson } from "../utils/limits";
 
 /**
  * Pure RFC-4180 CSV parser handling UTF-8 BOM, CRLF/LF line endings,
@@ -155,7 +155,7 @@ export function splitAddresses(cell: string): string[] {
 /** Reads Proton's list of addresses, or gives up if it isn't one. */
 function readUrlList(cell: string): string[] | null {
   try {
-    const list: unknown = JSON.parse(cell);
+    const list = readJson(cell, MOST_ADDRESSES);
     if (!Array.isArray(list)) return null;
     const urls = list.map((one) => (typeof one === "string" ? one : (one as { url?: unknown } | null)?.url));
     return urls.every((u): u is string => typeof u === "string") ? urls : null;
