@@ -5,14 +5,16 @@ import { checkCount, MOST_TEXT, MOST_TEXT_MB, readJson } from "../utils/limits";
 
 const TOO_BIG = `The logins inside come to more than ${MOST_TEXT_MB} MB.`;
 
-async function inflateRawBounded(payload: Uint8Array, maxBytes: number): Promise<Uint8Array | null> {
-  const copy = new Uint8Array(payload.byteLength);
-  copy.set(payload);
+/** How much is handed over to be unpacked at once. A browser unpacks all of it before anybody can say stop. */
+const ONE_HELPING = 16_384;
 
+async function inflateRawBounded(payload: Uint8Array, maxBytes: number): Promise<Uint8Array | null> {
+  let at = 0;
   const source = new ReadableStream<BufferSource>({
-    start(controller) {
-      controller.enqueue(copy);
-      controller.close();
+    pull(controller) {
+      if (at >= payload.byteLength) return controller.close();
+      controller.enqueue(payload.slice(at, at + ONE_HELPING));
+      at += ONE_HELPING;
     },
   });
 

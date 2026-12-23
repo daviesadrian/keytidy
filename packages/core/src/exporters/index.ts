@@ -2,7 +2,7 @@ import type { ClassifiedItem, ClosureDifficulty, DecisionRecord, VaultItem } fro
 import { archiveChecker } from "../triage/safeBin";
 import { withoutEnding } from "../utils/domain";
 import { isSafeHttpUrl } from "../utils/hash";
-import { addTo, once } from "../utils/limits";
+import { addTo, LONGEST_ID, once } from "../utils/limits";
 
 function escapeCsvCell(value: string): string {
   const safe = value ?? "";
@@ -175,7 +175,8 @@ export function exportBitwardenJson(
   const folders = new Map(existingFolders.map((f) => [f.id, { id: f.id, name: f.name }]));
 
   const folderKey = (name: string) => name.trim().toLowerCase();
-  const idByName = new Map([...folders.values()].reverse().map((f) => [folderKey(f.name), f.id])); // the first of each name wins
+  // The first of each name wins. A very long id would be written out again for every login moved there, and real ones have 36 letters
+  const idByName = new Map([...folders.values()].reverse().flatMap((f) => (f.id.length <= LONGEST_ID ? [[folderKey(f.name), f.id]] : [])));
 
   const ensureFolderId = (name: string): string => {
     const key = folderKey(name);
@@ -418,19 +419,21 @@ export function exportOnePasswordCliScript(
     } else {
       const needs: VaultItem[][] = [];
       let tooMany = false;
+      let tooBig = false;
       let elsewhere = false;
       for (const row of isSample ? [] : rows) {
         const answer = canArchive(row);
         elsewhere ||= answer === "kept elsewhere";
         tooMany ||= answer === "too many to check";
         if (elsewhere) break;
-        for (const any of typeof answer === "string" || tooMany ? [] : answer.needs) {
-          tooMany ||= !fits(any);
-          if (!tooMany) needs.push(any);
+        for (const any of typeof answer === "string" || tooMany || tooBig ? [] : answer.needs) {
+          tooBig ||= !fits(any);
+          if (!tooBig) needs.push(any);
         }
       }
       if (elsewhere) left.keptElsewhere++;
       else if (tooMany) left.tooMany++;
+      else if (tooBig) left.tooBig++;
       else archives.push({ item, needs });
     }
   }

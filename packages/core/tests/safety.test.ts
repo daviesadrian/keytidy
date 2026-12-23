@@ -291,11 +291,12 @@ describe("binning copies loses nothing", () => {
   });
 
   test("extra details in a list have to be in the same list", () => {
-    const { items } = parseBitwardenJson(bitwarden([{}, {}, {}, {}, {}]), "a.json");
-    const holding = [{ a: ["x", "y"] }, { a: ["y", "x", "z"] }, { b: ["x", "y"] }, { a: "x", b: "y" }, { "0": "x", "1": "y" }];
+    const { items } = parseBitwardenJson(bitwarden([{}, {}, {}, {}, {}, {}, {}, {}]), "a.json");
+    const holding = [{ a: ["x", "y"] }, { a: ["y", "x", "z"] }, { b: ["x", "y"] }, { a: "x", b: "y" }, { "0": "x", "1": "y" }, { a: "x" }, { a: ["x"] }, { a: [], c: null }];
     const logins = items.map((item, i) => ({ ...item, _rawBitwardenItem: { ...item._rawBitwardenItem, ...holding[i] } }));
-    expect(logins.map((kept) => copyAddsNothing(logins[0]!, kept))).toEqual([true, true, false, false, false]);
-    expect(copyAddsNothing(logins[3]!, logins[0]!)).toBe(false);
+    expect(logins.map((kept) => copyAddsNothing(logins[0]!, kept))).toEqual([true, true, false, false, false, false, false, false]);
+    // One thing isn't the same as a list with only that in it, and an empty list holds nothing
+    expect([3, 5, 6, 7].map((copy) => copyAddsNothing(logins[copy]!, logins[0]!))).toEqual([false, false, true, true]);
   });
 
   test("an address that can't work never stands in for one that does", () => {

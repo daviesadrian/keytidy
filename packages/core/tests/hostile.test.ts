@@ -1,4 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { constants, deflateRawSync } from "node:zlib";
 import {
   classifyVaultItems,
   clip,
@@ -49,6 +50,16 @@ const onePassword = (count: number, uuid: (i: number) => string) =>
       }],
     }],
   });
+
+/** Runs this somewhere else, and says what it printed and the most memory it used in MB. */
+function inItsOwnProcess(code: string): { said: string; memory: number } {
+  const run = Bun.spawnSync(["bun", "-e", `
+    const { classifyVaultItems, parseVaultFile, planCopyBins } = await import("${import.meta.dir}/../src/index.ts");
+    const load = (name, text) => parseVaultFile({ name, bytes: typeof text === "string" ? new TextEncoder().encode(text) : text });
+    ${code}
+  `]);
+  return { said: run.stdout.toString().trim(), memory: run.resourceUsage.maxRSS / 1e6 };
+}
 
 /** Does one step, and complains if the page would have been stuck for too long. */
 async function step<T>(name: string, work: () => T | Promise<T>): Promise<T> {
@@ -158,17 +169,99 @@ describe("a nasty file can't freeze the page", () => {
 
   test("a very long name on a list isn't written out for everything in it", async () => {
     // It was quick here and only froze Chrome, but it took 500 MB. So this looks at how much memory it needs.
-    const run = Bun.spawnSync(["bun", "-e", `
-      const { classifyVaultItems, parseVaultFile, planCopyBins } = await import("${import.meta.dir}/../src/index.ts");
+    const { said, memory } = inItsOwnProcess(`
       const more = { ["k".repeat(100_000)]: Array.from({ length: 5000 }, (_, i) => i) };
       const login = { uris: [{ uri: "https://shop.example" }], username: "sam", password: "pw" };
       const items = [more, more].map((m, i) => ({ id: "i" + i, type: 1, name: "Shop", ...m, login }));
-      const bytes = new TextEncoder().encode(JSON.stringify({ encrypted: false, folders: [], items }));
-      const { duplicateGroups } = await classifyVaultItems((await parseVaultFile({ name: "a.json", bytes })).items);
+      const { duplicateGroups } = await classifyVaultItems((await load("a.json", JSON.stringify({ encrypted: false, folders: [], items }))).items);
       console.log(planCopyBins(duplicateGroups, {}).bins.length);
-    `]);
-    expect(run.stdout.toString().trim()).toBe("1");
-    expect(run.resourceUsage.maxRSS).toBeLessThan(300_000_000);
+    `);
+    expect(said).toBe("1");
+    expect(memory).toBeLessThan(300);
+  });
+
+  test("a tiny .1pux that unpacks into something huge is stopped early", async () => {
+    // Browsers unpack everything they're handed before anybody can say stop, so this counts what they're handed
+    const packedSpaces = deflateRawSync(Buffer.alloc(10_000_000, " "), { finishFlush: constants.Z_SYNC_FLUSH });
+    const packed = Buffer.concat([...list(80, () => packedSpaces), Buffer.from([3, 0])]);
+    const name = Buffer.from("export.data");
+    const [local, entry, end] = [Buffer.alloc(30), Buffer.alloc(46), Buffer.alloc(22)];
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt16LE(name.length, 26);
+    entry.writeUInt32LE(0x02014b50, 0);
+    entry.writeUInt16LE(8, 10);
+    entry.writeUInt32LE(packed.length, 20);
+    entry.writeUInt32LE(1000, 24);
+    entry.writeUInt16LE(name.length, 28);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(1, 10);
+    end.writeUInt32LE(30 + name.length + packed.length, 16);
+
+    const Unpacker = globalThis.DecompressionStream;
+    const handedOver: number[] = [];
+    globalThis.DecompressionStream = class {
+      constructor(format: CompressionFormat) {
+        const count = new TransformStream<BufferSource, BufferSource>({
+          transform(chunk, next) {
+            handedOver.push(chunk.byteLength);
+            next.enqueue(chunk);
+          },
+        });
+        return { writable: count.writable, readable: count.readable.pipeThrough(new Unpacker(format)) };
+      }
+    } as unknown as typeof DecompressionStream;
+    try {
+      const bytes = new Uint8Array(Buffer.concat([local, name, packed, entry, name, end]));
+      const { items, warnings } = await step("open", () => parseVaultFile({ name: "a.1pux", bytes }));
+      expect(items).toEqual([]);
+      expect(warnings.join()).toContain("more than 25 MB");
+    } finally {
+      globalThis.DecompressionStream = Unpacker;
+    }
+    expect(Math.max(...handedOver)).toBeLessThan(50_000);
+    expect(handedOver.reduce((sum, size) => sum + size, 0)).toBeLessThan(packed.length / 4);
+  });
+
+  test.each([
+    ["commas", `"password" + ",".repeat(12_000_000)`],
+    ["one address full of slashes", `"url,username,password\\nhttps://shop.example" + "/".repeat(12_000_000) + ",sam,pw\\n"`],
+    ["an app's name full of dots", `"url,username,password\\nandroid://x@" + "a.".repeat(6_000_000) + ",sam,pw\\n"`],
+  ])("a file of %s doesn't need far more memory than its size", (_, text) => {
+    const { said, memory } = inItsOwnProcess(`
+      const { duplicateGroups } = await classifyVaultItems((await load("a.csv", ${text})).items);
+      console.log(planCopyBins(duplicateGroups, {}).bins.length);
+    `);
+    expect(said).toBe("0");
+    expect(memory).toBeLessThan(300);
+  });
+
+  test("a very long folder id isn't written into every login that moves there", async () => {
+    const folder = { id: "f".repeat(5000), name: "Old job" };
+    const { items, bitwardenFolders } = await step("open", () => load("a.json", bitwarden(MANY, () => ({}), { folders: [folder] })));
+    const moved = Object.fromEntries(items.map((i) => [i.id, { action: "move" as const, targetVault: "Old job" }]));
+    const { json } = await step("clean file", () => exportBitwardenJson(items, moved, bitwardenFolders));
+    expect(json.length).toBeLessThan(10_000_000);
+    const clean = JSON.parse(json);
+    expect(clean.folders).toContainEqual(folder);
+    expect(clean.folders.find((f: { id: string }) => f.id === clean.items[0].folderId).name).toBe("Old job");
+  });
+
+  test("a very long 2FA code shared by lots of logins", async () => {
+    const code = "A".repeat(100_000);
+    const vault = JSON.parse(onePassword(1049, (i) => `u${i}`));
+    vault.accounts[0].vaults[0].items.forEach((item: { details: Record<string, unknown> }, i: number) => {
+      item.details.sections = [{ fields: [{ value: { totp: i < 49 ? code : "BBBB" } }] }];
+      if (i < 49) (item.details.loginFields as { value: string }[])[1]!.value = "same";
+    });
+    const other = JSON.parse(bitwarden(50, (i) => ({ password: i < 49 ? "same" : "only here" })));
+    for (const item of other.items) item.login.totp = code;
+    const inside = await step("open", () => load("a.1pux", JSON.stringify(vault)));
+    const outside = await step("open the other", () => load("b.json", JSON.stringify(other)));
+    expect([inside.items[0]!.hasTotp, inside.items[49]!.hasTotp]).toEqual([true, true]);
+    const binned = Object.fromEntries(inside.items.slice(49).map((i) => [i.id, { action: "bin" as const }]));
+    const { archiveCount } = await step("script", () => exportOnePasswordCliScript([...inside.items, ...outside.items], binned));
+    expect(archiveCount).toBe(0);
   });
 
   test("boxes inside boxes don't make the clean file huge", async () => {
@@ -222,7 +315,7 @@ describe("a nasty file can't freeze the page", () => {
     const text = onePassword(5000, (i) => `u${i}`).replace("Personal", "v".repeat(2000));
     const { items } = await step("open", () => load("a.1pux", text));
     const { script } = await step("script", () => exportOnePasswordCliScript(items, Object.fromEntries(items.map((i) => [i.id, { action: "bin" }]))));
-    expect(script.length).toBeLessThan(50_000_000);
+    expect(script.length).toBeLessThan(5_000_000);
   });
 
   test("very long names on the logins that a lot of others rely on", async () => {
@@ -235,7 +328,8 @@ describe("a nasty file can't freeze the page", () => {
       exportOnePasswordCliScript(items, Object.fromEntries(items.slice(40).map((i) => [i.id, { action: "bin" }]))),
     );
     expect(script.length).toBeLessThan(20_000_000);
-    expect(leftOut.join()).toContain("too many logins for the same website");
+    expect(leftOut.join()).toContain("the script would get too big");
+    expect(leftOut.join()).not.toContain("too many logins");
   });
 
   test.each<[string, string, () => string]>([

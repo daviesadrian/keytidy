@@ -13,59 +13,68 @@ export function parseCsvRows(rawText: string): string[][] {
   return readRows(rawText, ",").rows;
 }
 
-/** `brokenQuote` means a quote never ended, or ended halfway through a cell. Either way the cells can't be trusted. */
-function readRows(rawText: string, separator: string): { rows: string[][]; brokenQuote: boolean } {
+/**
+ * `brokenQuote` means a quote never ended, or ended halfway through a cell. Either way the cells can't be trusted.
+ * Cells are cut straight out of the text, because building them a letter at a time takes a hundred times the memory.
+ */
+function readRows(rawText: string, separator: string, mostRows = Infinity): { rows: string[][]; brokenQuote: boolean } {
   const text = rawText.replace(/^\uFEFF/, "");
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
+  let from = 0; // where the part of the cell that isn't in `field` yet starts
+  let filled = false;
   let inQuotes = false;
+  let doubled = false;
   let brokenQuote = false;
-  const addRow = (cells: string[]) => {
-    if (cells.some((cell) => cell.trim() !== "")) rows.push(cells);
+
+  const read = (end: number) => {
+    const part = text.slice(from, end);
+    field += doubled ? part.replaceAll('""', '"') : part;
+    doubled = false;
+  };
+  const endCell = (end: number) => {
+    read(end);
+    filled ||= field.trim() !== "";
+    if (row.length <= MOST_COLUMNS) row.push(field); // one too many is enough to tell that the row is too wide
+    field = "";
+  };
+  const endRow = () => {
+    if (filled) rows.push(row);
     checkCount(rows.length, MOST_LOGINS + 1);
+    row = [];
+    filled = false;
   };
 
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
     if (inQuotes) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else {
-          inQuotes = false;
-          const next = text[i + 1];
-          if (next !== undefined && next !== separator && next !== "\r" && next !== "\n") brokenQuote = true;
-        }
+      if (ch !== '"') continue;
+      if (text[i + 1] === '"') {
+        doubled = true;
+        i++;
       } else {
-        field += ch;
+        read(i);
+        from = i + 1;
+        inQuotes = false;
+        const next = text[i + 1];
+        if (next !== undefined && next !== separator && next !== "\r" && next !== "\n") brokenQuote = true;
       }
-    } else {
-      if (ch === '"' && field.length === 0) {
-        inQuotes = true;
-      } else if (ch === separator) {
-        row.push(field);
-        field = "";
-      } else if (ch === "\r") {
-        if (text[i + 1] === "\n") i++;
-        row.push(field);
-        addRow(row);
-        row = [];
-        field = "";
-      } else if (ch === "\n") {
-        row.push(field);
-        addRow(row);
-        row = [];
-        field = "";
-      } else {
-        field += ch;
-      }
+    } else if (ch === '"' && field === "" && from === i) {
+      inQuotes = true;
+      from = i + 1;
+    } else if (ch === separator || ch === "\r" || ch === "\n") {
+      endCell(i);
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      from = i + 1;
+      if (ch === separator) continue;
+      endRow();
+      if (rows.length >= mostRows) return { rows, brokenQuote };
     }
   }
 
-  row.push(field);
-  addRow(row);
+  endCell(text.length);
+  endRow();
   return { rows, brokenQuote: brokenQuote || inQuotes };
 }
 
@@ -179,22 +188,15 @@ export function parseCsvExport(rawText: string, fileName: string): ParseResult {
     warnings: [`"${fileName}" was left out. ${why}`],
   });
 
-  const hasPasswords = (rows: string[][]) =>
-    Boolean(rows[0]?.some((h) => PASSWORD_COLUMNS.includes(h.trim().toLowerCase())));
-  let separator = ",";
-  let read = readRows(rawText, separator);
-  for (const other of [";", "\t"]) {
-    if (hasPasswords(read.rows)) break;
-    const again = readRows(rawText, other);
-    if (hasPasswords(again.rows)) [separator, read] = [other, again];
-  }
-  const { rows, brokenQuote } = read;
-
-  if (!hasPasswords(rows)) {
+  const separator = [",", ";", "\t"].find((mark) =>
+    readRows(rawText, mark, 1).rows[0]?.some((h) => PASSWORD_COLUMNS.includes(h.trim().toLowerCase())),
+  );
+  if (!separator) {
     return refuse(
       "Keytidy couldn't find a column headed password in it. If your password app is in another language, switch it to English and export again.",
     );
   }
+  const { rows, brokenQuote } = readRows(rawText, separator);
   checkCount(rows[0]!.length, MOST_COLUMNS);
   const headers = rows[0]!.map((h) => h.trim().toLowerCase());
   if (brokenQuote || rows.slice(1).some((row) => hasSwallowedRow(headers, row, separator))) {

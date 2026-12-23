@@ -201,6 +201,12 @@ describe("Bitwarden JSON parser & lossless export", () => {
 });
 
 describe("1Password .1pux native ZIP parser & safe CLI export", () => {
+  test("a CSV with a heading that starts with PK isn't taken for a zip", async () => {
+    const bytes = new TextEncoder().encode("PK,url,username,password\n1,https://shop.example,sam,pw\n");
+    const { items } = await parseVaultFile({ name: "logins.csv", bytes });
+    expect(items.map((i) => i.username)).toEqual(["sam"]);
+  });
+
   test("decompresses genuine .1pux archive, detects TOTP, and escapes hostile CLI inputs", async () => {
     const exportData = JSON.stringify({
       accounts: [

@@ -7,6 +7,7 @@ export const MOST_TEXT_MB = 25;
 export const MOST_TEXT = MOST_TEXT_MB * 1024 * 1024;
 /** One folder can hold every login, so a very long name would be read thousands of times over. */
 export const LONGEST_FOLDER = 2000;
+export const LONGEST_ID = 200;
 /** How many boxes inside boxes a file can have. Real exports have fewer than ten. */
 const DEEPEST = 100;
 

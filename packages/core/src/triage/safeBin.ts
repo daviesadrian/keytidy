@@ -1,5 +1,5 @@
 import type { ClassificationResult, ClassifiedItem, DecisionRecord, DuplicateGroup, VaultItem } from "../types";
-import { getCanonicalDomain, LONGEST_QUERY, normalizeUsername, readUrl, sameLoginHost, withoutEnding } from "../utils/domain";
+import { getCanonicalDomain, LONGEST_READ, normalizeUsername, readUrl, sameLoginHost, withoutEnding } from "../utils/domain";
 import { addTo, contains, Effort, numbered, once } from "../utils/limits";
 
 type Decisions = Record<string, DecisionRecord>;
@@ -29,27 +29,41 @@ const BOOKKEEPING = new Set([
 /** Parts of a Bitwarden login that are compared on their own below. */
 const COMPARED = new Set(["uris", "username", "password", "totp", "passwordRevisionDate"]);
 
-/** A very long name on a list would be written out again for everything in it, so lists go by a number instead. */
-const listNumber = numbered();
+/** Details filed under their names, so a very long name isn't written out again for everything in a list. */
+class Facts {
+  size = 0;
+  private readonly filed = new Map<string, Set<string>>();
 
-function addFacts(into: Set<string>, holder: Record<string, unknown>, skip: Set<string>) {
-  for (const [key, value] of Object.entries(holder)) {
-    if (skip.has(key) || value === null || value === undefined || value === "") continue;
-    if (Array.isArray(value)) {
-      const list = listNumber(key);
-      for (const one of value) into.add(`${list}:${JSON.stringify(one)}`);
-    } else into.add(JSON.stringify([key, value]));
+  add(holder: Record<string, unknown>, skip: Set<string>): void {
+    for (const [name, value] of Object.entries(holder)) {
+      if (skip.has(name) || value === null || value === undefined || value === "") continue;
+      if (Array.isArray(value) && value.length === 0) continue;
+      const held = this.filed.get(name) ?? new Set();
+      this.size -= held.size;
+      // The = keeps one thing apart from a list with only that in it
+      if (Array.isArray(value)) for (const one of value) held.add(JSON.stringify(one) ?? "");
+      else held.add(`=${JSON.stringify(value)}`);
+      this.size += held.size;
+      this.filed.set(name, held);
+    }
+  }
+
+  allIn(other: Facts): boolean {
+    return [...this.filed].every(([name, held]) => {
+      const theirs = other.filed.get(name);
+      return theirs !== undefined && [...held].every((one) => theirs.has(one));
+    });
   }
 }
 
 /** Everything a login holds beyond its name, address, username, password, notes and 2FA code. */
-const factsIn = once((item: VaultItem): Set<string> => {
-  const facts = new Set<string>();
+const factsIn = once((item: VaultItem): Facts => {
+  const facts = new Facts();
   const raw = item._rawBitwardenItem;
   if (!raw) return facts;
   const { login, ...rest } = raw;
-  addFacts(facts, rest, BOOKKEEPING);
-  if (login && typeof login === "object") addFacts(facts, login as Record<string, unknown>, COMPARED);
+  facts.add(rest, BOOKKEEPING);
+  if (login && typeof login === "object") facts.add(login as Record<string, unknown>, COMPARED);
   return facts;
 });
 
@@ -64,7 +78,7 @@ const RETURN_KEY = /^(next|continue|return|return_?(to|url)|redirect|redirect_?(
  * /company-a and /company-b are two different accounts, so that part has to match before a copy can go.
  */
 function pageOf(rawUrl: string, parsed: URL): string {
-  if (parsed.search.length > LONGEST_QUERY) return rawUrl.trim();
+  if (parsed.pathname.length + parsed.search.length + parsed.hash.length > LONGEST_READ) return rawUrl.trim();
   if (!/^https?:$/.test(parsed.protocol)) return "";
   const hash = parsed.hash.replace(/^#!?/, "");
   const plain =
@@ -120,8 +134,7 @@ export function copyAddsNothing(copy: VaultItem, kept: VaultItem, effort = new E
 
   const [pages, facts] = [pageLabels(copy), factsIn(copy)];
   if (pages.length === 0 || !effort.spend((pages.length + facts.size) * ONE_LOOK)) return false;
-  const [keptPlaces, keptFacts] = [placeLabels(kept), factsIn(kept)];
-  return pages.every((page) => keptPlaces.has(page)) && [...facts].every((fact) => keptFacts.has(fact));
+  return pages.every((page) => placeLabels(kept).has(page)) && facts.allIn(factsIn(kept));
 }
 
 /** Logins being kept, filed by username, password and place, so a copy is only compared with ones that could match it. */
@@ -174,7 +187,7 @@ const USUAL_CODE = { digits: "6", period: "30", algorithm: "SHA1" };
  */
 const codeIn = once((item: VaultItem) => {
   const saved = (item._secretTotp ?? "").trim();
-  if (saved.length > LONGEST_QUERY) return saved;
+  if (saved.length > LONGEST_READ) return saved;
   const parts = /^otpauth:\/\/totp\/[^?#]*\?([^#]*)$/i.exec(saved);
   if (!parts && saved.includes(":")) return saved;
   const told = [...new URLSearchParams(parts ? parts[1] : { secret: saved })].map(([name, value]) => [name.toLowerCase(), value] as const);
@@ -188,9 +201,9 @@ const codeIn = once((item: VaultItem) => {
 function holdsWhatTheyShare(other: VaultItem, binned: VaultItem, kept: VaultItem, effort: Effort): boolean {
   if (!effort.spend(noteLines(binned).size * ONE_LOOK)) return false;
   // Very long codes aren't read, so they could be the same one written two ways
-  const tooLong = [binned, kept].some((item) => (item._secretTotp ?? "").length > LONGEST_QUERY);
+  const tooLong = [binned, kept].some((item) => (item._secretTotp ?? "").length > LONGEST_READ);
   const sharesCode = binned.hasTotp && kept.hasTotp && (tooLong || codeIn(binned) === codeIn(kept));
-  if (sharesCode && codeIn(other) !== codeIn(kept)) return false;
+  if (sharesCode && (!effort.spend(codeIn(kept).length) || codeIn(other) !== codeIn(kept))) return false;
   if ([...noteLines(binned)].some((line) => noteLines(kept).has(line) && !noteLines(other).has(line))) return false;
   return !(binned._extras?.length && kept._extras?.length); // what's in these isn't read, so there's no telling
 }

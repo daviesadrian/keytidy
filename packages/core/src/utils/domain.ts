@@ -75,8 +75,8 @@ function isTooLong(url: string): boolean {
   return tooLongFor(host) || tooLongFor(host.normalize("NFKC")); // the browser turns some letters into several
 }
 
-/** Past this, what's after the ? isn't taken apart, because Chrome can take minutes over it. */
-export const LONGEST_QUERY = 5000;
+/** Past this, what's after the website in an address isn't taken apart, because Chrome can take minutes over it. */
+export const LONGEST_READ = 5000;
 
 /** The address as a browser reads it, or nothing when it can't be a real one. */
 export function readUrl(rawUrl: string): URL | null {
@@ -95,7 +95,7 @@ export function extractHost(rawUrl: string, parsed = readUrl(rawUrl)): string {
   if (APP_ADDRESS.test(trimmed)) {
     // android://key@uk.co.shop.app becomes app.shop.co.uk, so it groups with the shop's website
     const name = trimmed.replace(APP_ADDRESS, "").split("/")[0]!.split("@").pop() ?? "";
-    return name.split(".").filter(Boolean).reverse().join(".").toLowerCase();
+    return (name.length > LONGEST_HOST ? name : name.split(".").filter(Boolean).reverse().join(".")).toLowerCase();
   }
   if (parsed) return parsed.hostname.toLowerCase().replace(/\.$/, "");
   return /^[^/]*/.exec(trimmed.replace(/^[a-z]+:\/\//i, ""))![0].replace(/:\d+$/, "").toLowerCase();

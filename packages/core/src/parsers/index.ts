@@ -57,7 +57,7 @@ export async function parseVaultFile(input: NamedFileInput): Promise<ParseResult
 }
 
 async function readVaultFile(input: NamedFileInput): Promise<ParseResult> {
-  const isZip = input.bytes[0] === 0x50 && input.bytes[1] === 0x4b;
+  const isZip = [0x50, 0x4b, 0x03, 0x04].every((byte, i) => input.bytes[i] === byte);
   if (input.bytes.byteLength > (isZip ? MAX_INPUT_FILE_BYTES : MOST_TEXT)) return leftOut(input.name, TOO_BIG);
 
   try {
