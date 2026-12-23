@@ -1,6 +1,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { constants, crc32, deflateRawSync } from "node:zlib";
 import {
+  addToOpen,
   classifyVaultItems,
   clip,
   copyAddsNothing,
@@ -460,8 +461,9 @@ describe("a nasty file can't freeze the page", () => {
     const [again, more] = await parseBrowserFiles([file("again.csv", csv(12_000)), file("d.csv", csv(1))], open);
     expect(again).toMatchObject({ alreadyOpen: true, items: [], warnings: [] }); // so twenty of the same one don't fill up the memory
     expect(more!.warnings.join()).toContain("the other files you have open");
-    const [one, two] = await Promise.all([1, 2].map((n) => parseBrowserFiles([file(`${n}.csv`, "url,username,password\na,b,c")], twice)));
-    expect([one![0]!.items.length + two![0]!.items.length, twice.size]).toEqual([1, 1]);
+    // Two drops at once can both get as far as reading the same file
+    const single = await parseVaultFile({ name: "a.csv", bytes: new TextEncoder().encode("url,username,password\na,b,c") });
+    expect([addToOpen(twice, single), addToOpen(twice, single)].map((r) => [r.items.length, r.alreadyOpen])).toEqual([[1, undefined], [0, true]]);
 
     open.clear();
     expect(await add(file("a.csv", csv(1, 15 * LONG)), file("b.csv", csv(1, 12 * LONG)), file("c.csv", csv(1, 8 * LONG)))).toEqual([[1, false], [0, true], [1, false]]);

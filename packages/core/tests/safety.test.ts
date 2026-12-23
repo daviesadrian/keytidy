@@ -350,6 +350,7 @@ describe("different places are never one login", () => {
   test("the same place written differently still matches", async () => {
     expect(getCanonicalDomain("android://hash==@com.spotify.music/")).toBe("spotify.com");
     expect(getCanonicalDomain("androidapp://uk.co.bbc.iplayer")).toBe("bbc.co.uk");
+    expect(getCanonicalDomain("android://sam:4921@com.shop.app")).toBe("");
     expect(getCanonicalDomain("https://www.wordpress.com")).toBe("wordpress.com");
     expect(sameLoginHost("https://m.shop.co.uk/a")).toBe(sameLoginHost("shop.co.uk"));
     expect((await binCopies(chrome("A,https://accounts.shop.example/x,sam,pw-1,", "B,https://www.shop.example,Sam,pw-1,"))).bins).toHaveLength(1);
@@ -1365,7 +1366,7 @@ describe("a password never turns up where it shouldn't", () => {
     `https://shop.example/a;user=sam;password=${SECRET}`, `https://shop.example/a;${SECRET}`, `https://shop.example/a/password=${SECRET}/b`, `https://shop.example/#/a/password=${SECRET}`, `https://sam?1:${SECRET}@shop.example/`,
     `https://nas.example:P@${SECRET}`, `https://nas.example:P@${SECRET}:80/a`, `https://nas.example:P@${SECRET}./`, `ssh://nas.example:%3Bx@${SECRET}%/`, `ssh://${SECRET}%40nas.example`, `https://nas.example/login!${SECRET}`, `https://nas.example$${SECRET}`,
     `https://nas.example\t${SECRET}`, `https://nas.example\n${SECRET}/a`, `ssh://nas.example\t${SECRET}`, `nas.example\r\n${SECRET}`, `https://nas.example\u00ad${SECRET}`, `https://nas.example\u200b${SECRET}`, `https://nas.example\u2060${SECRET}/`, `androidapp://com.shop.app\t${SECRET}`,
-    `https://sam:x@${SECRET}\ufe6bnas.example`, `ssh://sam:@${SECRET}\ufe6bnas.example`, `https://sam\ufe55${SECRET}\ufe6bnas.example`, `iosapp://[::1]?p=${SECRET}]`, `android://sam:/${SECRET}@com.shop.app`,
+    `https://sam:x@${SECRET}\ufe6bnas.example`, `ssh://sam:@${SECRET}\ufe6bnas.example`, `https://sam\ufe55${SECRET}\ufe6bnas.example`, `iosapp://[::1]?p=${SECRET}]`, `https://nas.example;password=P@${SECRET}.x`, `android://key==@${SECRET}@com.shop.app`, `android://${SECRET}:x@com.shop.app`, `android://sam:/${SECRET}@com.shop.app`,
     `android://sam:${SECRET}@com.shop.app`, `iosapp://sam:\\${SECRET}@com.shop.app/a`, `androidapp://sam@corp.example:${SECRET}@com.shop.app`, `androidapp://sam:x%40${SECRET}`,
     `sqlserver://db.example;user=sa;password=${SECRET}`, `sqlserver://db.example:1433;user=sa;password=${SECRET}`, `sqlserver://db.example\\SQLEXPRESS;user=sa;password=${SECRET}`, `sqlserver://db.example;user=sa;password=P@${SECRET}`, `sqlserver://db.example:1433;user=sa;password=P@${SECRET}`,
     `https://nas.example;password=${SECRET}`, `https://nas.example&user=sam&pass=${SECRET}`, `https://nas.example,pw=${SECRET}`, `https://nas.example=${SECRET}`, `https://nas.example|${SECRET}`, `https://nas.example;${SECRET}`, `https://nas.example\uff1bpw=${SECRET}`, `https://nas.example pw=${SECRET}`,
