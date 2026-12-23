@@ -98,8 +98,8 @@
 .kt-piles button:nth-child(even) { border-left: 1px solid var(--kt-line); }
 .kt-piles button:hover { background: #F6FAF5; }
 .kt-piles button[aria-pressed="true"] { background: var(--kt-mist); box-shadow: inset 0 -3px 0 var(--kt-forest); }
-.kt-pile-count { font-size: 30px; line-height: 1.1; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-.kt-pile-name { font-weight: 700; }
+.kt-pile-name { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 17px; font-weight: 700; }
+.kt-pile-count { font-weight: 500; color: var(--kt-mute); font-variant-numeric: tabular-nums; }
 .kt-pile-desc { font-size: 14px; line-height: 1.35; color: var(--kt-mute); }
 @media (min-width: 760px) {
   .kt-piles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -121,7 +121,8 @@
 
 /* The logins */
 .kt-list { padding: 0 var(--kt-pad) 22px; }
-.kt-group { border-top: 2px solid var(--kt-ink); margin-bottom: 26px; }
+.kt-group { border-top: 2px solid var(--kt-ink); }
+.kt-group + .kt-group { margin-top: 26px; }
 .kt-group-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; padding: 14px 0; }
 .kt-group-head > div { flex: 1 1 260px; min-width: 0; }
 .kt-group-head p { overflow-wrap: anywhere; font-size: 15px; }
@@ -149,7 +150,7 @@
 .kt-more p { max-width: 68ch; }
 .kt-tick { display: flex; min-height: 44px; align-items: center; gap: 10px; font-weight: 600; cursor: pointer; }
 .kt-tick input { width: 20px; height: 20px; accent-color: var(--kt-forest); }
-.kt-show-more { width: 100%; margin-top: 6px; }
+.kt-show-more { width: 100%; margin-top: 14px; }
 .kt-empty { padding: 28px 0; color: var(--kt-mute); }
 
 /* Always in reach at the bottom of the board */

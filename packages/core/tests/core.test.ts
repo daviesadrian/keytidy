@@ -83,6 +83,8 @@ describe("domain normalisation", () => {
     expect(getCanonicalDomain("https://m.amazon.co.uk/gp/login")).toBe("amazon.co.uk");
     expect(getCanonicalDomain("https://accounts.spotify.com/en/login")).toBe("spotify.com");
     expect(getCanonicalDomain("https://login.xero.com/identity")).toBe("xero.com");
+    // Names every plain object answers to. These once stopped the whole board from loading.
+    for (const odd of ["constructor", "toString", "__proto__", "valueOf"]) expect(getCanonicalDomain(odd)).toBe(odd.toLowerCase());
     expect(getCanonicalDomain("http://localhost:3000/login")).toBe("localhost");
     expect(getCanonicalDomain("http://192.168.1.1/")).toBe("192.168.1.1");
   });

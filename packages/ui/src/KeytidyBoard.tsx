@@ -26,7 +26,7 @@ import { SaveFiles } from "./SaveFiles";
 const DECISIONS_STORAGE_ID = "keytidy_decisions_v1";
 
 /** How many logins to show before the Show more button. */
-const FIRST_FEW = 9;
+const FIRST_FEW = 5;
 const EACH_MORE = 30;
 
 const TAB_META: { id: TriageTab; label: string; desc: string }[] = [
@@ -494,7 +494,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
       {showTrustInfo && (
         <div className="kt-band">
           <p>
-            Yes. Your logins stay on this page, on your own computer, and nothing is sent to us or anybody else. Close the page
+            Yes. Your logins stay on this page, on your own computer, and nothing is sent to anybody. Close the page
             and they're gone.
           </p>
           <p>
@@ -516,7 +516,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
       {mode === "sample" && (
         <div className="kt-band">
           <p>
-            Meet Sam, who we made up. Sam has {sampleItems.length} saved logins in a right old mess. Press anything you like, you
+            Meet Sam, who isn't real. Sam has {sampleItems.length} saved logins in a right old mess. Press anything you like, you
             can't break it.
           </p>
         </div>
@@ -653,8 +653,9 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
                   setActiveTab(tab.id);
                 }}
               >
-                <span className="kt-pile-count">{classification.byTab[tab.id].length}</span>
-                <span className="kt-pile-name">{tab.label}</span>
+                <span className="kt-pile-name">
+                  {tab.label} <span className="kt-pile-count">{classification.byTab[tab.id].length}</span>
+                </span>
                 <span className="kt-pile-desc">{tab.desc}</span>
               </button>
             ))}
@@ -743,60 +744,63 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
             )}
           </div>
 
-          <div className="kt-list" ref={listRef}>
-            {visibleItems.length === 0 ? (
-              <p className="kt-empty">
-                {search.trim() ? `Nothing in this pile matches "${search.trim()}".` : "Nothing in this pile."}
-              </p>
-            ) : showGroups ? (
-              groupsShown.map((group) => {
-                const bins = planCopyBins([group], decisions).bins;
-                return (
-                  <section key={group.groupId} className="kt-group">
-                    <div className="kt-group-head">
-                      <div>
-                        <h3>{group.canonicalDomain}</h3>
-                        <p>
-                          {group.items.length} logins for {group.username || "no username"}.{" "}
-                          {group.allPasswordsIdentical
-                            ? "The passwords all match."
-                            : "The passwords don't all match, so check which one works before you bin any."}
-                        </p>
+          {/* One box for both, so the bar only floats while the logins are on the screen */}
+          <div>
+            <div className="kt-list" ref={listRef}>
+              {visibleItems.length === 0 ? (
+                <p className="kt-empty">
+                  {search.trim() ? `Nothing in this pile matches "${search.trim()}".` : "Nothing in this pile."}
+                </p>
+              ) : showGroups ? (
+                groupsShown.map((group) => {
+                  const bins = planCopyBins([group], decisions).bins;
+                  return (
+                    <section key={group.groupId} className="kt-group">
+                      <div className="kt-group-head">
+                        <div>
+                          <h3>{group.canonicalDomain}</h3>
+                          <p>
+                            {group.items.length} logins for {group.username || "no username"}.{" "}
+                            {group.allPasswordsIdentical
+                              ? "The passwords all match."
+                              : "The passwords don't all match, so check which one works before you bin any."}
+                          </p>
+                        </div>
+                        {bins.length > 0 && (
+                          <button type="button" className="kt-btn" onClick={() => binThese(bins)}>
+                            Keep the best one
+                          </button>
+                        )}
                       </div>
-                      {bins.length > 0 && (
-                        <button type="button" className="kt-btn" onClick={() => binThese(bins)}>
-                          Keep the best one
-                        </button>
-                      )}
-                    </div>
-                    {group.items.map((ci) => row(ci, true))}
-                  </section>
-                );
-              })
-            ) : (
-              visibleItems.slice(0, limit).map((ci) => row(ci, false))
-            )}
-            {notShown > 0 && (
-              <button type="button" className="kt-btn kt-show-more" onClick={() => setLimit((l) => l + EACH_MORE)}>
-                Show {Math.min(notShown, EACH_MORE)} more
-              </button>
-            )}
-          </div>
+                      {group.items.map((ci) => row(ci, true))}
+                    </section>
+                  );
+                })
+              ) : (
+                visibleItems.slice(0, limit).map((ci) => row(ci, false))
+              )}
+              {notShown > 0 && (
+                <button type="button" className="kt-btn kt-show-more" onClick={() => setLimit((l) => l + EACH_MORE)}>
+                  Show {Math.min(notShown, EACH_MORE)} more
+                </button>
+              )}
+            </div>
 
-          <div className="kt-footer-bar">
-            <p aria-live="polite">
-              {[
-                `Keeping ${counts.keep}`,
-                counts.move > 0 && `moving ${counts.move}`,
-                counts.close_first > 0 && `closing ${counts.close_first}`,
-                counts.bin > 0 && `binning ${counts.bin}`,
-              ]
-                .filter(Boolean)
-                .join(", ")}
-            </p>
-            <button type="button" className="kt-btn kt-btn-dark" aria-expanded={showReview} onClick={() => setShowReview((v) => !v)}>
-              {showReview ? "Back to sorting" : "Save my clean file"}
-            </button>
+            <div className="kt-footer-bar">
+              <p aria-live="polite">
+                {[
+                  `Keeping ${counts.keep}`,
+                  counts.move > 0 && `moving ${counts.move}`,
+                  counts.close_first > 0 && `closing ${counts.close_first}`,
+                  counts.bin > 0 && `binning ${counts.bin}`,
+                ]
+                  .filter(Boolean)
+                  .join(", ")}
+              </p>
+              <button type="button" className="kt-btn kt-btn-dark" aria-expanded={showReview} onClick={() => setShowReview((v) => !v)}>
+                {showReview ? "Back to sorting" : "Save my clean file"}
+              </button>
+            </div>
           </div>
 
           {showReview && (

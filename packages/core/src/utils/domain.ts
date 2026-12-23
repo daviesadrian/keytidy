@@ -83,11 +83,12 @@ export function extractHost(rawUrl: string): string {
   }
 }
 
-const DOMAIN_ALIASES: Record<string, string> = {
-  "chatgpt.com": "openai.com",
-  "twitter.com": "x.com",
-  "googlemail.com": "gmail.com",
-};
+// A Map, because a plain object also answers to names it was never given, such as "constructor"
+const DOMAIN_ALIASES = new Map([
+  ["chatgpt.com", "openai.com"],
+  ["twitter.com", "x.com"],
+  ["googlemail.com", "gmail.com"],
+]);
 
 function siteOf(host: string): string {
   if (host === "localhost" || isIpHost(host)) return host;
@@ -103,7 +104,7 @@ export function getCanonicalDomain(rawUrl: string): string {
   const host = extractHost(rawUrl);
   if (!host) return "";
   const site = siteOf(host);
-  return DOMAIN_ALIASES[site] ?? site;
+  return DOMAIN_ALIASES.get(site) ?? site;
 }
 
 /** Names companies put in front of their own address for signing in. */
