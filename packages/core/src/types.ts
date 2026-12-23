@@ -31,6 +31,8 @@ export interface VaultItem {
   sourceLabel: string;
   sourceFileName: string;
   title: string;
+  /** The name exactly as 1Password has it, when that isn't what's shown as the title. */
+  sourceTitle?: string;
   url: string;
   canonicalDomain: string;
   username: string;
@@ -115,6 +117,10 @@ export interface ParseResult {
   warnings: string[];
   /** Tells one file from another, so a newer export is never mixed up with an old one. Made from its name and everything in it. */
   fileKey?: string;
+  /** The very same file is open already, so none of it is in here. */
+  alreadyOpen?: boolean;
+  /** How much text was in it, once it was unpacked. */
+  textSize?: number;
   /** Shared collections from an organisation's Bitwarden export, kept as they are. */
   bitwardenCollections?: Record<string, unknown>[];
   bitwardenFolders?: { id: string; name: string }[];

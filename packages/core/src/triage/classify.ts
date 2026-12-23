@@ -9,7 +9,8 @@ import type {
   VaultItem,
 } from "../types";
 import { detectJunkReasons, normalizeUsername, PERSONAL_EMAIL_DOMAINS } from "../utils/domain";
-import { fingerprintPassword } from "../utils/hash";
+import { fingerprintPassword, keyOf } from "../utils/hash";
+import { once } from "../utils/limits";
 
 const WORK_VAULT_HINT = /\b(work|employer|company|corp|office|client|business|old job|former)\b/i;
 
@@ -38,8 +39,8 @@ function detectWeakPasswordReason(password: string | undefined): string | undefi
   const lower = password.trim().toLowerCase();
   if (COMMON_WEAK_PASSWORDS.has(lower)) return "One of the most common passwords";
   if (password.length < 8) return "Short password, under 8 characters";
-  if (/^\d+$/.test(password) && password.length < 12) return "Password is only numbers";
-  if (/^(.)\1+$/.test(password)) return "Password is one character repeated";
+  if (password.length < 12 && /^\d+$/.test(password)) return "Password is only numbers";
+  if (password.slice(1) === password.slice(0, -1)) return "Password is one character repeated";
   return undefined;
 }
 
@@ -63,14 +64,15 @@ export async function classifyVaultItems(
   if (new Set(rawItems.map((i) => i.id)).size !== rawItems.length) throw new Error("Two logins have the same id");
 
   // 1. Compute in-memory SHA-256 fingerprints so raw passwords never leak into UI/state
-  const fingerprints = new Map<string, string | undefined>();
+  // All at once, because Safari takes seconds to do thousands one after another
+  const inOrder = await Promise.all(rawItems.map((item) => fingerprintPassword(item._secretPassword)));
+  const fingerprints = new Map(rawItems.map((item, i) => [item.id, inOrder[i]]));
   const fpToDomains = new Map<string, Set<string>>();
   for (const item of rawItems) {
-    const fp = await fingerprintPassword(item._secretPassword);
-    fingerprints.set(item.id, fp);
+    const fp = fingerprints.get(item.id);
     if (fp && item.canonicalDomain) {
       const domains = fpToDomains.get(fp) ?? new Set<string>();
-      domains.add(item.canonicalDomain);
+      domains.add(keyOf(item.canonicalDomain));
       fpToDomains.set(fp, domains);
     }
   }
@@ -92,7 +94,7 @@ export async function classifyVaultItems(
   const dupBuckets = new Map<string, VaultItem[]>();
   for (const item of rawItems) {
     if (!item.canonicalDomain) continue;
-    const key = `${item.canonicalDomain}\u001f${normalizeUsername(item.username)}`;
+    const key = `${keyOf(item.canonicalDomain)}\u001f${keyOf(normalizeUsername(item.username))}`;
     const bucket = dupBuckets.get(key) ?? [];
     bucket.push(item);
     dupBuckets.set(key, bucket);
@@ -180,12 +182,16 @@ export async function classifyVaultItems(
     return entry;
   });
 
-  // Sort duplicates so matching groups stay together nicely
-  byTab.duplicates.sort((a, b) => {
-    const domCmp = a.item.canonicalDomain.localeCompare(b.item.canonicalDomain);
-    if (domCmp !== 0) return domCmp;
-    return a.item.username.localeCompare(b.item.username);
-  });
+  // Sort duplicates so matching groups stay together nicely. localeCompare can take minutes over two odd names.
+  const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  const usernameOf = once((ci: ClassifiedItem) => normalizeUsername(ci.item.username));
+  byTab.duplicates.sort(
+    (a, b) =>
+      compare(a.item.canonicalDomain, b.item.canonicalDomain) ||
+      compare(usernameOf(a), usernameOf(b)) ||
+      a.item.username.length - b.item.username.length || // so "sam" is kept over "Sam " when nothing else is different
+      compare(b.item.username, a.item.username),
+  );
 
   const duplicateGroupMap = new Map<string, DuplicateGroup>();
   for (const ci of byTab.duplicates) {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   choicesThatStand,
   classifyVaultItems,
+  clip,
   computeTriageCounts,
   createSampleDemoVault,
   differentEndings,
@@ -11,9 +12,11 @@ import {
   planJunkBins,
   recordChoices,
   serializeDecisions,
+  withoutRepeats,
   type ClassificationResult,
   type ClassifiedItem,
   type DecisionRecord,
+  type OpenFiles,
   type ParseResult,
   type TriageAction,
   type TriageTab,
@@ -29,6 +32,10 @@ const DECISIONS_STORAGE_ID = "keytidy_decisions_v1";
 /** How many logins to show before the Show more button. */
 const FIRST_FEW = 5;
 const EACH_MORE = 30;
+/** Copies are shown together, unless there are more than this of the same login. */
+const WHOLE_GROUP = 50;
+/** Buttons for old work emails, starting with the ones that have the most logins. */
+const MOST_EMPLOYERS = 20;
 const FIRST_FOLDER = "Old job";
 
 const TAB_META: { id: TriageTab; label: string; desc: string }[] = [
@@ -40,11 +47,6 @@ const TAB_META: { id: TriageTab; label: string; desc: string }[] = [
 
 function isSafeDownloadHref(href: string | undefined): boolean {
   return Boolean(href && /^(\/|https?:\/\/)/i.test(href.trim()));
-}
-
-/** An old and a new export often hold the same cards and notes. Only exact repeats are dropped. */
-function withoutRepeats(list: Record<string, unknown>[]): Record<string, unknown>[] {
-  return [...new Map(list.map((one) => [JSON.stringify(one), one])).values()];
 }
 
 const markedRow = (list: HTMLElement | null) => list?.querySelector<HTMLElement>('.kt-row[data-focused="true"]');
@@ -108,6 +110,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
   const inUse = useRef(standaloneOffline); // on a website, the shortcuts wait until somebody has touched the board
   const movedByKey = useRef(false);
   const fileKeys = useRef(new Set<string>()); // kept outside of state, so two drops at once can't add the same file twice
+  const sizes = useRef<OpenFiles>(new Map()); // how big each one is, because there's a limit for all of them together
 
   useEffect(() => {
     if (standaloneOffline) return;
@@ -327,14 +330,14 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
   const handleFiles = async (files: FileList | File[]) => {
     if (!files || files.length === 0) return;
     try {
-      const results = await parseBrowserFiles(files);
+      const results = await parseBrowserFiles(files, sizes.current);
       const fresh: ParseResult[] = [];
       const addedWarnings: string[] = [];
       const seen = fileKeys.current;
       for (const r of results) {
-        // The same file twice would only double every login
-        if (r.items.length > 0 && r.fileKey && seen.has(r.fileKey)) {
-          addedWarnings.push(`"${r.fileName}" has the same logins as a file that’s already loaded, so it wasn’t added again.`);
+        // The same file twice would only double every login. The second check is for one that was still being read when everything was cleared
+        if (r.alreadyOpen || (r.items.length > 0 && r.fileKey && seen.has(r.fileKey))) {
+          addedWarnings.push(`"${r.fileName}" is the same as a file you already have open, so it wasn’t added again.`);
           continue;
         }
         if (r.items.length > 0 && r.fileKey) seen.add(r.fileKey);
@@ -356,8 +359,10 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
       ]);
       setWarnings((prev) => [...prev, ...addedWarnings]);
       setBitwardenFolders((prev) => [...prev, ...fresh.flatMap((r) => r.bitwardenFolders ?? [])]);
-      setBitwardenPassthrough((prev) => withoutRepeats([...prev, ...fresh.flatMap((r) => r.bitwardenPassthroughItems ?? [])]));
-      setBitwardenCollections((prev) => withoutRepeats([...prev, ...fresh.flatMap((r) => r.bitwardenCollections ?? [])]));
+      // An old and a new export often hold the same cards and notes. Only exact repeats are dropped.
+      const asText = (one: Record<string, unknown>) => JSON.stringify(one);
+      setBitwardenPassthrough((prev) => withoutRepeats([...prev, ...fresh.flatMap((r) => r.bitwardenPassthroughItems ?? [])], asText));
+      setBitwardenCollections((prev) => withoutRepeats([...prev, ...fresh.flatMap((r) => r.bitwardenCollections ?? [])], asText));
       setMode("local");
       if (fresh.some((r) => r.items.length > 0)) setShowGuide(false); // still needed if nothing could be read
     } catch {
@@ -385,6 +390,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
     setSureToClear(false);
     setShowGuide(true);
     fileKeys.current.clear();
+    sizes.current.clear();
     setLocalItems([]);
     setLoadedFiles([]);
     setWarnings([]);
@@ -422,6 +428,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
     if (ids.length > 0) applyBatchDecisions(Object.fromEntries(ids.map((id) => [id, { action: "bin" as const }])));
   };
 
+  const employers = (classification?.detectedEmployerDomains ?? []).slice(0, MOST_EMPLOYERS);
   // Only the ones without a choice yet, so it never undoes a Bin or a Close first
   const undecidedAt = (domain: string) =>
     (classification?.byTab.old_employer ?? []).filter((ci) => ci.employerDomain === domain && !decisions[ci.item.id]);
@@ -458,8 +465,11 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
       .filter((g) => g.items.length > 0);
   }, [classification, activeTab, visibleItems]);
   const showGroups = !risksOnly && activeTab === "duplicates";
-  const groupsShown = visibleDuplicateGroups.filter((g) => (visibleIndex.get(g.items[0]!.item.id) ?? 0) < limit);
-  const shown = showGroups ? groupsShown.reduce((sum, g) => sum + g.items.length, 0) : Math.min(limit, visibleItems.length);
+  const groupsShown = visibleDuplicateGroups.flatMap((group) => {
+    const start = visibleIndex.get(group.items[0]!.item.id) ?? 0;
+    return start < limit ? [{ group, rows: group.items.slice(0, Math.max(WHOLE_GROUP, limit - start)) }] : [];
+  });
+  const shown = showGroups ? groupsShown.reduce((sum, g) => sum + g.rows.length, 0) : Math.min(limit, visibleItems.length);
   const notShown = visibleItems.length - shown;
   const exactCopies = copyPlan.bins.length;
   const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
@@ -679,9 +689,11 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
 
           <div className="kt-controls">
             <p className="kt-progress">
-              {worthLooking === 0
-                ? "Nothing here looks out of place."
-                : `${worthLooking} of the ${activeItems.length} logins ${plural(worthLooking, "is", "are")} worth a look.`}
+              {classification.totalItems !== activeItems.length
+                ? "Sorting your logins."
+                : worthLooking === 0
+                  ? "Nothing here looks out of place."
+                  : `${worthLooking} of the ${activeItems.length} logins ${plural(worthLooking, "is", "are")} worth a look.`}
             </p>
             <p className="kt-quiet">
               Everything starts on Keep. Move jots down which folder you want it in. Close account shows you how to close it
@@ -697,11 +709,11 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
               )}
               {!risksOnly &&
                 activeTab === "old_employer" &&
-                classification.detectedEmployerDomains
+                employers
                   .filter((emp) => undecidedAt(emp.domain).length > 0)
                   .map((emp) => (
                     <button key={emp.domain} type="button" className="kt-btn" onClick={() => { moveEmployerDomain(emp.domain); thenFocus(inBoard("[data-undo]")); }}>
-                      Move {undecidedAt(emp.domain).length} from {emp.domain}
+                      Move {undecidedAt(emp.domain).length} from {clip(emp.domain, 60)}
                     </button>
                   ))}
               {!risksOnly && activeTab === "junk_urls" && junkPlan.bins.length > 0 && (
@@ -771,15 +783,15 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
                   {search.trim() ? `Nothing in this pile matches "${search.trim()}".` : "Nothing in this pile."}
                 </p>
               ) : showGroups ? (
-                groupsShown.map((group) => {
+                groupsShown.map(({ group, rows }) => {
                   const bins = planCopyBins([group], decisions).bins;
                   return (
                     <section key={group.groupId} className="kt-group">
                       <div className="kt-group-head">
                         <div>
-                          <h3 tabIndex={-1}>{group.canonicalDomain}</h3>
+                          <h3 tabIndex={-1}>{clip(group.canonicalDomain)}</h3>
                           <p>
-                            {group.items.length} logins for {group.username || "no username"}.{" "}
+                            {group.items.length} logins for {clip(group.username) || "no username"}.{" "}
                             {group.allPasswordsIdentical
                               ? "The passwords all match."
                               : "The passwords don’t all match, so check which one works before you bin any."}
@@ -791,7 +803,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
                           </button>
                         )}
                       </div>
-                      {group.items.map((ci) => row(ci, true))}
+                      {rows.map((ci) => row(ci, true))}
                     </section>
                   );
                 })
@@ -799,7 +811,7 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
                 visibleItems.slice(0, limit).map((ci) => row(ci, false))
               )}
               {notShown > 0 && (
-                <button type="button" className="kt-btn kt-show-more" onClick={() => setLimit((l) => l + EACH_MORE)}>
+                <button type="button" className="kt-btn kt-show-more" onClick={() => setLimit(Math.max(limit, shown) + EACH_MORE)}>
                   Show {Math.min(notShown, EACH_MORE)} more
                 </button>
               )}

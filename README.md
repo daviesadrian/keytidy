@@ -36,7 +36,7 @@ It's a single web page that you save to your computer. There's no account, no se
 | **Junk** | Sign-up pages, password reset links, test sites and your router. Some could be your only login for that site, so have a look first. |
 | **Everyday** | Everything else. |
 
-Keytidy can bin exact copies in one go. It only does that when the login you're keeping is for the same website, username, password and 2FA code, and has everything else the copy holds, notes and passkeys included. If a copy has anything extra, it stays, and you decide. The name, the folder and settings like favourites can be different, because each app has its own. So can the page, if it's only a sign in page. Capital letters in a username are ignored, and so are the parts of an address that only say who's signing in, where you came from or where to go next. An address like `portal.example/company-a` counts as something extra.
+Keytidy can bin exact copies in one go. It only does that when the login you're keeping is for the same website, username, password and 2FA code, and has everything else the copy holds, notes and passkeys included. If a copy has anything extra, it stays, and you decide. The name, the folder and settings like favourites can be different, because each app has its own. So can the page, if it's only a sign in page. Capital letters in a username are ignored, and so are the parts of an address that only say where you came from or where to go next. An address like `portal.example/company-a` counts as something extra, and so does one with a username or password in it.
 
 There's also a filter for weak passwords, and for passwords you've used on more than one website.
 
@@ -139,7 +139,7 @@ So you can take a break and come back, your browser remembers the choices you've
 
 Your choices only come back for the same files, so a newer export starts fresh. If you had several open when you binned something, add all of them again before you bin anything else. Until you do, that login goes back to Keep, because the copy you were keeping might be in the missing one. If you carry on without it, you'll need to choose those again.
 
-The files you download are different. A clean `.json` or `.csv` has your passwords in it, because your password manager needs them. The checklist lists websites and usernames, but no passwords. The 1Password script has names and usernames, but no passwords.
+The files you download are different. A clean `.json` or `.csv` has your passwords in it, because your password manager needs them. The checklist and the 1Password script have names, usernames and websites in them, but no passwords. Some web addresses have a username, a password or other details inside them, and those are left out. The one thing Keytidy can't spot is a password somebody has saved in the wrong place, such as the name, username or website box. So have a look before you share either of them.
 
 ## Cleaning up inside 1Password
 
@@ -155,10 +155,10 @@ bash ~/Downloads/keytidy-1password-cleanup.sh --apply
 
 - Anything you binned goes to 1Password's **Archive**. You can restore it whenever you like.
 - Anything you moved is copied to the new vault and the original goes to **Recently Deleted**, where 1Password keeps it for 30 days. That's how 1Password does every move. The new vault may be shared with other people, so check who can see it.
-- It only touches logins that came from your 1Password export.
+- It only touches logins that came from your 1Password export, and it checks each one with 1Password first. If the ID, name, username, website and the day it last changed don't all match, it leaves that login alone and tells you. It also leaves out any with no name in 1Password, or with an odd address where there's no telling which website it's for.
 - It won't archive a login if the matching copy you're keeping is only in another app, such as Chrome, or has gone from 1Password since your export. It tells you when it leaves any.
 - If the same item is in an old export and a new one, it's left alone unless you've binned or moved both. Only the newest one counts as what 1Password holds now.
-- It goes by your export, so it can't tell if you've edited a login since. If you have, export again before you run it.
+- It never reads your passwords, so it can't check those. If you've changed any logins since your export, export again before you run it. It leaves alone any with a new date, but it can miss one you changed twice in a day.
 - It checks that each new vault exists before it changes anything, so make those in 1Password first.
 - If one login fails, it carries on with the rest and gives you a list at the end.
 

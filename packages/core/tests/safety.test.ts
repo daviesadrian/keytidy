@@ -8,9 +8,12 @@ import {
   copyAddsNothing,
   createSampleDemoVault,
   detectJunkReasons,
+  differentEndings,
   exportBitwardenJson,
+  exportCloseFirstChecklistHtml,
   exportOnePasswordCliScript,
   getCanonicalDomain,
+  HIDDEN_SIGN_IN,
   parseBitwardenJson,
   parseCsvExport,
   parseStoredDecisions,
@@ -20,10 +23,12 @@ import {
   recordChoices,
   sameLoginHost,
   serializeDecisions,
+  shownAddress,
   whatIsLeftOut,
   type DecisionRecord,
   type VaultItem,
 } from "../src/index";
+import { MOST_ADDRESSES } from "../src/utils/limits";
 
 // Some of these run the script for real several times, which is slow on a busy computer
 setDefaultTimeout(60_000);
@@ -60,8 +65,8 @@ const bitwarden = (logins: Login[], more: object = {}) =>
     })),
     ...more,
   });
-const onePassword = (items: object[]) =>
-  JSON.stringify({ accounts: [{ vaults: [{ attrs: { name: "Personal" }, items }] }] });
+const onePassword = (items: object[], vault = "Personal") =>
+  JSON.stringify({ accounts: [{ vaults: [{ attrs: { name: vault }, items }] }] });
 const opLogin = (more: { overview?: object; details?: object } = {}) => ({
   uuid: "u1",
   categoryUuid: "001",
@@ -290,6 +295,24 @@ describe("binning copies loses nothing", () => {
     }
   });
 
+  test("extra details in a list have to be in the same list", () => {
+    const { items } = parseBitwardenJson(bitwarden([{}, {}, {}, {}, {}, {}, {}, {}]), "a.json");
+    const holding = [{ a: ["x", "y"] }, { a: ["y", "x", "z"] }, { b: ["x", "y"] }, { a: "x", b: "y" }, { "0": "x", "1": "y" }, { a: "x" }, { a: ["x"] }, { a: [], c: null }];
+    const logins = items.map((item, i) => ({ ...item, _rawBitwardenItem: { ...item._rawBitwardenItem, ...holding[i] } }));
+    expect(logins.map((kept) => copyAddsNothing(logins[0]!, kept))).toEqual([true, true, false, false, false, false, false, false]);
+    // One thing isn't the same as a list with only that in it, and an empty list holds nothing
+    expect([3, 5, 6, 7].map((copy) => copyAddsNothing(logins[copy]!, logins[0]!))).toEqual([false, false, true, true]);
+  });
+
+  test("an address that can't work never stands in for one that does", () => {
+    const [works, broken, same] = parseBitwardenJson(
+      bitwarden([{}, { uri: "https://shop.example:99999", notes: "More" }, { uri: "https://shop.example:99999" }]),
+      "a.json",
+    ).items;
+    expect([copyAddsNothing(works!, broken!), copyAddsNothing(broken!, works!)]).toEqual([false, false]);
+    expect(copyAddsNothing(same!, broken!)).toBe(true);
+  });
+
   test("a copy needs the 2FA code to be in the one that stays", () => {
     const [code, plain] = parseBitwardenJson(bitwarden([{ totp: "ABC" }, {}]), "a.json").items;
     expect(copyAddsNothing(code!, plain!)).toBe(false);
@@ -320,6 +343,9 @@ describe("different places are never one login", () => {
     ["http://localhost:3000", "http://localhost:8080"],
     ["https://nas.example:5001", "https://nas.example"],
     ["android://k@com.spotify/", "https://spotify.com"],
+    ["android://sam:4921@com.shop.app", "android://bob:4921@com.bank.app"],
+    ["https://nas.example\u00ada.example", "https://nas.example\u00adb.example"],
+    ["https://sam:P@one", "https://sam:P@two"],
   ])("one tap never bins %s as a copy of %s", async (a, b) => {
     expect((await binCopies(chrome(`A,${a},sam,pw-1,`, `B,${b},sam,pw-1,`))).bins).toEqual([]);
   });
@@ -327,6 +353,7 @@ describe("different places are never one login", () => {
   test("the same place written differently still matches", async () => {
     expect(getCanonicalDomain("android://hash==@com.spotify.music/")).toBe("spotify.com");
     expect(getCanonicalDomain("androidapp://uk.co.bbc.iplayer")).toBe("bbc.co.uk");
+    expect(getCanonicalDomain("android://sam:4921@com.shop.app")).toBe("");
     expect(getCanonicalDomain("https://www.wordpress.com")).toBe("wordpress.com");
     expect(sameLoginHost("https://m.shop.co.uk/a")).toBe(sameLoginHost("shop.co.uk"));
     expect((await binCopies(chrome("A,https://accounts.shop.example/x,sam,pw-1,", "B,https://www.shop.example,Sam,pw-1,"))).bins).toHaveLength(1);
@@ -401,6 +428,10 @@ describe("files from other apps", () => {
     expect(items[2]).toMatchObject({ username: "sammy", _fullNotes: "Email: sam@example.com" });
     expect(items[0]!._extras).toBeUndefined();
     expect(warnings.join()).toContain("Left out 1 row");
+    // Nobody has a list this long, and one with nothing but brackets in it can use up the computer's memory
+    const long = parseCsvExport(`name,url,username,password,autofillUrls\nShop,https://a.example,sam,pw-1,"[${`""https://a.example"",`.repeat(MOST_ADDRESSES)}""""]"`, "proton.csv");
+    expect(long.items[0]).toMatchObject({ url: "https://a.example", _extras: ["extra columns"] });
+    expect(long.warnings.join()).toContain("autofillurls");
   });
 
   test("Dashlane keeps the 2FA code from either column, and says what it can't carry", () => {
@@ -526,6 +557,19 @@ describe("files from other apps", () => {
     expect(await extras({ overview: { url: "https://other.example" } })).toEqual(["more addresses"]);
     expect(await extras({ details: { ...opLogin().details, documentAttributes: { fileName: "a.pdf" } } })).toEqual(["attachments"]);
     expect(await extras({ details: { ...opLogin().details, passkey: { privateKey: "x" } } })).toEqual(["passkey"]);
+    // Anything that isn't text can't be read, so it's pointed out
+    expect(await extras(signIn({ designation: "username", value: 1234 }))).toEqual(["extra fields"]);
+    expect(await extras(box({ totp: 1234 }))).toEqual(["extra fields"]);
+    expect(await extras({ details: { ...opLogin().details, notesPlain: 1234 } })).toEqual(["extra details"]);
+    expect(await extras({ overview: { title: "Shop", url: 1234 } })).toEqual(["extra details"]);
+    expect(await extras({ details: { loginFields: { name: "username", value: "sam" } } } as never)).toEqual(["extra details"]);
+    const sections = (held: unknown) => ({ details: { ...opLogin().details, sections: held } }) as never;
+    for (const odd of [[{ fields: [{ title: "PIN", value: "1234" }] }], [{ fields: { title: "PIN" } }], [{ fields: ["1234"] }], ["1234"], "1234"]) {
+      expect(await extras(sections(odd))).toEqual(["extra details"]);
+    }
+    for (const empty of [[{ fields: [{ title: "PIN", value: "" }] }], [{ title: "More", name: "more" }], [{ fields: null }], [null], []]) expect(await extras(sections(empty))).toBeUndefined();
+    expect(await extras({ details: { loginFields: [...opLogin().details.loginFields, "1234"] } } as never)).toEqual(["extra details"]);
+    expect(await extras({ overview: { title: "Shop", url: "https://shop.example", urls: "https://other.example" } } as never)).toEqual(["extra details"]);
   });
 });
 
@@ -540,6 +584,45 @@ describe("clean files", () => {
     const folders = out.folders.map((f: { id: string }) => f.id);
     for (const item of out.items) expect(folders).toContain(item.folderId);
     expect(out.collections).toEqual([{ id: "c1", name: "Shared" }]);
+  });
+
+  test("a new folder never takes the id of one that's already in the file", () => {
+    const items = parseBitwardenJson(bitwarden([{}, {}]), "a.json").items;
+    const moves = Object.fromEntries(items.map((i, n) => [i.id, { action: "move" as const, targetVault: n ? "Work" : "WORK " }]));
+    const id: string = JSON.parse(exportBitwardenJson(items, moves).json).folders[0].id; // the one it would get
+    const had = [{ id, name: "Home" }, { id: "f2", name: "Clubs" }];
+    const out = JSON.parse(exportBitwardenJson(items, moves, had).json);
+    expect(out.folders.slice(0, 2)).toEqual(had);
+    expect(out.folders).toHaveLength(3);
+    expect(out.folders[2]).toEqual({ id: expect.stringMatching(/^kt-folder-\w{33}$/), name: "WORK" });
+    expect(out.folders[2].id).not.toBe(id);
+    expect(out.items.map((i: { folderId: string }) => i.folderId)).toEqual([out.folders[2].id, out.folders[2].id]);
+  });
+
+  test("two clean files opened together keep their folders apart", () => {
+    const card = { id: "c", type: 3, name: "Card", card: {} };
+    const inFolders = (out: { folders: { id: string; name: string }[]; items: { folderId: string }[] }) =>
+      out.items.map((i) => out.folders.find((f) => f.id === i.folderId)?.name);
+    const together = (texts: string[]) => {
+      const read = texts.map((text, i) => parseBitwardenJson(text, `${i}.json`));
+      const all = <T,>(pick: (one: (typeof read)[number]) => T[] | undefined) => read.flatMap((one) => pick(one) ?? []);
+      const { json } = exportBitwardenJson(all((r) => r.items), {}, all((r) => r.bitwardenFolders), all((r) => r.bitwardenPassthroughItems));
+      return inFolders(JSON.parse(json));
+    };
+    for (const [one, two] of [["\u65E5\u672C", "\u4E2D\u56FD"], ["Mum & Dad", "Mum + Dad"], ["Work", "Home"], ["R&D", "R&D"]] as const) {
+      const clean = [one, two].map((name) => {
+        const { items } = parseCsvExport(`name,url,username,password,folder\nShop,https://shop.example,sam,pw,${name}`, "a.csv");
+        return exportBitwardenJson(items, {}).json;
+      });
+      expect(together(clean)).toEqual([one, two]);
+      // Version 1.1.0 gave both of these the same id
+      const older = [one, two].map((name) => bitwarden([{ folderId: "kt-folder-1--" }], { folders: [{ id: "kt-folder-1--", name }] }));
+      const withCard = older.map((text) => {
+        const file = JSON.parse(text);
+        return JSON.stringify({ ...file, items: [...file.items, { ...card, folderId: "kt-folder-1--" }] });
+      });
+      expect(together(withCard)).toEqual([one, two, one, two]);
+    }
   });
 
   test("says what each one won't hold, counting only what's kept", () => {
@@ -570,18 +653,44 @@ describe("the 1Password script, run for real against a stand-in", () => {
     lost: { action: "move", targetVault: " " },
   };
 
-  function run(args: string[], vaults: string, plan = exportOnePasswordCliScript(items, decisions).script, live: string[] = []) {
+  /** What the real tool says about each login. */
+  interface Live {
+    id: string;
+    title: string;
+    category?: string;
+    additional_information?: string;
+    [more: string]: unknown;
+  }
+  const at = (...addresses: string[]) => ({ urls: addresses.map((href, i) => ({ label: "website", ...(i === 0 ? { primary: true } : {}), href })) });
+  const shop = (id: string): Live => ({ id, title: "Shop", additional_information: "sam", ...at("https://shop.example") });
+  /** The list the way 1Password's tool writes it, which is spread over lines with a few characters as codes. */
+  const listed = (live: (string | Live)[], indent?: number) =>
+    JSON.stringify(
+      live.map((one) => ({ version: 1, vault: { id: "v", name: "Personal" }, category: "LOGIN", ...(typeof one === "string" ? { ...shop(one), title: one } : one) })),
+      null,
+      indent,
+    ).replace(/[<>&\u2028\u2029]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+  function run(
+    args: string[],
+    vaults: string,
+    plan = exportOnePasswordCliScript(items, decisions).script,
+    live: (string | Live)[] = items.map((i) => ({ ...shop(i.sourceItemId!), title: i.title, ...at(i.url) })),
+    indent: number | undefined = 2,
+    language = "",
+  ) {
     const dir = mkdtempSync(join(tmpdir(), "keytidy-"));
     try {
       writeFileSync(
         join(dir, "op"),
         `#!/bin/bash\necho "$*" >> "${dir}/calls"\n[[ "$1 $2" == "vault list" ]] && exit ${vaults === "locked" ? 1 : 0}\n` +
-          `[[ "$1 $2" == "item list" ]] && { echo '${JSON.stringify(live.map((id) => ({ id, title: "x" })))}'; exit; }\n` +
+          `[[ "$*" == "item list --categories=Login --format=json" ]] && { cat "${dir}/live"; exit ${vaults === "cut off" ? 1 : 0}; }\n` +
           `[[ "$1 $2" == "vault get" ]] && { [[ "$4" == "${vaults}" ]]; exit; }\n[[ "\${@: -1}" != "bad" ]]\n`,
       );
       chmodSync(join(dir, "op"), 0o755);
+      writeFileSync(join(dir, "live"), listed(live.filter((one) => typeof one === "string" || (one.category ?? "LOGIN") === "LOGIN"), indent));
       writeFileSync(join(dir, "plan.sh"), plan);
-      const done = Bun.spawnSync(["/bin/bash", "plan.sh", ...args], { cwd: dir, env: { PATH: `${dir}:/usr/bin:/bin` } });
+      const done = Bun.spawnSync(["/bin/bash", "plan.sh", ...args], { cwd: dir, env: { PATH: `${dir}:/usr/bin:/bin`, ...(language ? { LANG: language } : {}) } });
       const calls = new TextDecoder().decode(Bun.spawnSync(["cat", join(dir, "calls")]).stdout);
       const files = new TextDecoder().decode(Bun.spawnSync(["ls", dir]).stdout);
       return { code: done.exitCode, said: new TextDecoder().decode(done.stdout) + new TextDecoder().decode(done.stderr), calls, files };
@@ -602,10 +711,10 @@ describe("the 1Password script, run for real against a stand-in", () => {
     const plan = exportOnePasswordCliScript(both, binned);
     expect(plan.archiveCount).toBe(0);
     expect(plan.leftOut).toEqual([expect.stringContaining("keeping the same 1Password item")]);
-    expect(changes(run(["--apply"], "", plan.script, ["u1", "u2"]).calls)).toEqual([]);
+    expect(changes(run(["--apply"], "", plan.script, [shop("u1"), shop("u2")]).calls)).toEqual([]);
 
     const binBoth = exportOnePasswordCliScript(both, { [both[0]!.id]: { action: "bin" }, [both[1]!.id]: { action: "bin" } });
-    expect(changes(run(["--apply"], "", binBoth.script, ["u1", "u2"]).calls)).toHaveLength(1);
+    expect(changes(run(["--apply"], "", binBoth.script, [shop("u1"), shop("u2")]).calls)).toHaveLength(1);
     const moveOne = exportOnePasswordCliScript(both, { [both[0]!.id]: { action: "bin" }, [both[1]!.id]: { action: "move", targetVault: "Old" } });
     expect([moveOne.moveCount, moveOne.archiveCount]).toEqual([1, 0]);
     const twoVaults = exportOnePasswordCliScript(both, {
@@ -696,7 +805,8 @@ describe("the 1Password script, run for real against a stand-in", () => {
       const both = parseBitwardenJson(bitwarden([{ uri: ["https://shop.example", "https://group.example"], username: "sam", password: "NEWpw" }]), "a.json").items;
       const linked = await plan([op("old", "OLDpw"), op("new", "NEWpw", "https://group.example")], both, ["old"]);
       expect(changes(run(["--apply"], "", linked.script, ["old"]).calls)).toEqual([]);
-      expect(changes(run(["--apply"], "", linked.script, ["old", "new"]).calls)).toHaveLength(1);
+      const moved: Live = { ...shop("new"), title: "new", ...at("https://group.example") };
+      expect(changes(run(["--apply"], "", linked.script, ["old", moved]).calls)).toHaveLength(1);
     });
 
     test("a second address in a .csv counts too", async () => {
@@ -716,12 +826,14 @@ describe("the 1Password script, run for real against a stand-in", () => {
 
     test("a name can't hide what it says with marks that flip the text or move the cursor", async () => {
       const odd = { ...op("a", "pw"), overview: { title: "Shop\u202Eknab\u009B2J\u2028!", url: "https://shop.example" } };
-      expect(run([], "", (await plan([odd], [], ["a"])).script, ["a"]).said).toContain("[PREVIEW] Shop knab 2J ! (sam)\n");
+      expect(run([], "", (await plan([odd], [], ["a"])).script, [{ ...shop("a"), title: odd.overview.title }]).said).toContain("[PREVIEW] Shop knab 2J ! (sam, shop.example)\n");
+      expect((await plan([odd], [], ["a"])).script).not.toMatch(/[\u202E\u009B\u2028]/); // nor in the file, if somebody opens it to check
     });
 
     test("the plan names each login before the command", async () => {
-      const { script } = await plan([op("a", "pw")], [], ["a"]);
-      expect(run([], "", script, ["a"]).said).toContain("[PREVIEW] a (sam)\n          op item delete --vault=Personal --archive -- a");
+      const { script } = await plan([{ ...op("a", "pw"), updatedAt: 1_700_000_000 }], [], ["a"]);
+      const { said } = run([], "", script, [{ ...shop("a"), title: "a", updated_at: "2023-11-14T22:13:20Z" }]);
+      expect(said).toContain("[PREVIEW] a (sam, shop.example, updated 2023-11-14)\n          op item delete --vault=Personal --archive -- a");
     });
   });
 
@@ -785,6 +897,39 @@ describe("the 1Password script, run for real against a stand-in", () => {
       expect(exportOnePasswordCliScript(all, Object.fromEntries(binned)).archiveCount).toBe(0);
     });
 
+    // The old login goes. The new one stays, and so does a copy in another app that has the same 2FA code as the old one.
+    test.each<[string, string, string, boolean]>([
+      ["AAAA", "otpauth://totp/a?secret=AAAA", "otpauth://totp/a?secret=aaaa&digits=6&period=30&algorithm=SHA1&issuer=Shop", true],
+      ["has eight digits", "otpauth://totp/a?secret=AAAA&digits=8", "AAAA", false],
+      ["changes every minute", "otpauth://totp/a?secret=AAAA&period=60", "AAAA", false],
+      ["is worked out another way", "otpauth://totp/a?secret=AAAA&algorithm=SHA256", "otpauth://totp/a?secret=AAAA", false],
+      ["has something in it Keytidy doesn't know", "otpauth://totp/a?secret=AAAA&encoder=steam", "otpauth://totp/a?secret=AAAA", false],
+      ["is written like a built in name", "otpauth://totp/a?secret=AAAA&constructor=1", "otpauth://totp/a?secret=AAAA", false],
+      ["counts up instead", "otpauth://hotp/a?secret=AAAA&counter=1", "otpauth://totp/a?secret=AAAA", false],
+      ["is Steam's own kind", "steam://AAAA", "AAAA", false],
+      ["says its secret twice", "otpauth://totp/a?secret=AAAA&secret=BBBB", "otpauth://totp/a?secret=AAAA", false],
+    ])("a 2FA code that %s only goes if 1Password keeps one like it", async (_, old, now, goes) => {
+      const mine = (await load("a.1pux", onePassword([op("old", day(1), "p1", "", old), op("new", day(2), "p2", "", now)]))).items;
+      const other = parseBitwardenJson(bitwarden([{ password: "p2", totp: old }]), "b.json").items;
+      const { archiveCount } = exportOnePasswordCliScript([...mine, ...other], { [mine[0]!.id]: { action: "bin" } });
+      expect(archiveCount).toBe(goes ? 1 : 0);
+    });
+
+    const picture = `&image=${"x".repeat(5000)}`; // so long that it isn't read
+    test.each([
+      ["differently", "otpauth://totp/Shop:sam?secret=aaaa%20bbbb&issuer=Shop", "AAAA BBBB", 1],
+      ["without the picture", `otpauth://totp/Shop:sam?secret=aaaabbbb${picture}`, "AAAABBBB", 1],
+      ["with a picture", "AAAABBBB", `otpauth://totp/Shop:sam?secret=aaaabbbb${picture}`, 0],
+    ])("a 2FA code counts as the same one when another app saves it %s", async (_, address, elsewhere, goes) => {
+      const held = [copy("p2", "", address), op("shop", day(3), "p1")];
+      const mine = (await load("new.1pux", onePassword(held))).items;
+      const other = parseBitwardenJson(bitwarden([{ password: "p1", totp: elsewhere }]), "b.json").items;
+      const left = (all: VaultItem[]) => exportOnePasswordCliScript(all, { [mine[0]!.id]: { action: "bin" } }).archiveCount;
+      expect(left([...mine, ...other])).toBe(0); // 1Password would lose its only copy of the code
+      const withCode = (await load("new.1pux", onePassword([held[0]!, op("shop", day(3), "p1", "", "otpauth://totp/Other?secret=AAAABBBB")]))).items;
+      expect(exportOnePasswordCliScript([...withCode, ...other], { [withCode[0]!.id]: { action: "bin" } }).archiveCount).toBe(goes);
+    });
+
     test("extra details can't be compared, so a copy that has them stays", async () => {
       const extra = (login: ReturnType<typeof op>) => ({
         ...login,
@@ -836,10 +981,263 @@ describe("the 1Password script, run for real against a stand-in", () => {
   test("never archives a login when the one being kept has gone from 1Password since", async () => {
     const two = (await load("a.1pux", onePassword([opLogin(), { ...opLogin(), uuid: "u2" }]))).items;
     const { script } = exportOnePasswordCliScript(two, { [two[1]!.id]: { action: "bin" } });
-    expect(changes(run(["--apply"], "", script, ["u1", "u2"]).calls)).toHaveLength(1);
-    const gone = run(["--apply"], "", script, ["u2"]);
+    expect(changes(run(["--apply"], "", script, [shop("u1"), shop("u2")]).calls)).toHaveLength(1);
+    const gone = run(["--apply"], "", script, [shop("u2")]);
     expect(changes(gone.calls)).toEqual([]);
-    expect(gone.said).toContain("no longer in 1Password");
+    expect(gone.said).toContain("a login you are keeping has gone from 1Password or changed there");
+  });
+
+  describe("a file that's been tampered with", () => {
+    const login = (uuid: string, title: string, username = "sam") => ({
+      uuid,
+      categoryUuid: "001",
+      overview: { title, url: `https://${uuid.length}.example` },
+      details: { loginFields: [{ designation: "username", value: username }, { designation: "password", value: `pw-${uuid}` }] },
+    });
+    const planFor = async (held: object[], action: "bin" | "move") => {
+      const all = (await load("a.1pux", onePassword(held))).items;
+      return exportOnePasswordCliScript(all, { [all[0]!.id]: action === "bin" ? { action } : { action, targetVault: "Old Work" } });
+    };
+    const bank: Live = { id: "bank", title: "Bank", additional_information: "sam", ...at("https://4.example") };
+
+    test.each<[string, object, Live[]]>([
+      ["shows one name with another login's ID", login("bank", "Old junk"), [bank]],
+      ["has the right name with the wrong username", login("bank", "Bank", "jo"), [bank]],
+      ["has no username when 1Password does", login("bank", "Bank", ""), [bank]],
+      ["has a username when 1Password doesn't", login("bank", "Bank", "old junk"), [{ ...bank, additional_information: "\u2014" }]],
+      ["has a username and 1Password doesn't list any", login("bank", "Bank"), [{ ...bank, additional_information: undefined }]],
+      ["shows another website", login("bank", "Bank"), [{ ...bank, ...at("https://old-forum.example") }]],
+      ["shows a website 1Password doesn't have", login("bank", "Bank"), [{ ...bank, urls: undefined }]],
+      ["shows no website when 1Password has one", { ...login("bank", "Bank"), overview: { title: "Bank" } }, [bank]],
+      ["shows the second website as the main one", login("bank", "Bank"), [{ ...bank, ...at("https://bank.example", "https://4.example") }]],
+      ["shows another date", { ...login("bank", "Bank"), updatedAt: 1_700_000_000 }, [{ ...bank, updated_at: "2023-11-15T00:00:00Z" }]],
+      ["shows a date 1Password doesn't have", { ...login("bank", "Bank"), updatedAt: 1_700_000_000 }, [bank]],
+      ["shows no date when 1Password has one", login("bank", "Bank"), [{ ...bank, updated_at: "2023-11-14T22:13:20Z" }]],
+      ["has a website that's in another part of the list", login("bank", "Bank"), [{ ...bank, urls: [], files: [{ href: "https://4.example", primary: true }] }]],
+      ["points at a note", login("bank", "Bank"), [{ ...bank, category: "SECURE_NOTE" }]],
+      ["uses a name as the ID", login("Bank", "Bank"), [bank]],
+      ["uses a vault's ID", login("v", "Personal", ""), [bank]],
+      ["only has the start of a name", login("bank", "Ban"), [bank]],
+      ["only has the start of a username", login("bank", "Bank", "sa"), [bank]],
+      ["uses a star for the name", login("bank", "*", "*"), [bank]],
+      ["matches a name that's written like a list of logins", login("bank", "Old junk"), [bank, { ...bank, id: "odd", title: '"},{"id":"bank","title":"Old junk","additional_information":"sam"},{"x":"' }]],
+      ["matches a name with new lines and tabs in it", login("bank", "Old junk"), [bank, { ...bank, id: "odd", title: "x\nbank\tOld junk\tsam\n" }]],
+      ["matches something deeper in the list", login("bank", "Old junk"), [{ ...bank, urls: [{ id: "bank", title: "Old junk", additional_information: "sam" }] }]],
+    ])("changes nothing when it %s", async (_, held, live) => {
+      for (const action of ["bin", "move"] as const) {
+        const { script, archiveCount, moveCount } = await planFor([held], action);
+        expect(archiveCount + moveCount).toBe(1);
+        // Both ways of laying out the list, and the preview
+        for (const [args, indent] of action === "bin" ? ([[["--apply"], 2], [["--apply"], undefined], [[], 2]] as const) : ([[["--apply"], 2]] as const)) {
+          const { code, said, calls } = run([...args], "Old Work", script, live, indent);
+          expect(changes(calls)).toEqual([]);
+          expect(said).toContain("Left alone, because it is not the same as what 1Password has now");
+          expect(said).not.toContain("[PREVIEW]");
+          expect(code).toBe(0);
+        }
+      }
+    });
+
+    test("an ID that isn't letters and numbers is left out", async () => {
+      for (const id of ["bank' --vault", "-", "--all", "a b", "bank\n", "*", "bank,other"]) {
+        const { archiveCount, leftOut } = await planFor([login(id, "Bank")], "bin");
+        expect(archiveCount).toBe(0);
+        expect(leftOut.join()).toContain("without a proper 1Password ID");
+      }
+    });
+
+    test("a login with no name to show you is left out", async () => {
+      for (const name of ["", "   ", "\u200B", "\u007F\u0085", "\u2800", "\u3164"]) {
+        for (const action of ["bin", "move"] as const) {
+          const { archiveCount, moveCount, leftOut } = await planFor([login("bank", name)], action);
+          expect(archiveCount + moveCount).toBe(0);
+          expect(leftOut.join()).toContain("Left out 1 with no name in 1Password");
+        }
+      }
+    });
+
+    test("a login it relies on has to be the same one too", async () => {
+      const when = { updatedAt: 1_700_000_000 };
+      const { script } = await planFor([login("gone", "Shop"), { ...login("kept", "Shop"), ...when, details: login("gone", "").details }], "bin");
+      const gone: Live = { ...shop("gone"), ...at("https://4.example") };
+      const kept: Live = { ...gone, id: "kept", updated_at: "2023-11-14T09:00:00Z" };
+      expect(changes(run(["--apply"], "", script, [gone, kept]).calls)).toHaveLength(1);
+      for (const changed of [{ title: "Something else" }, { additional_information: "jo" }, at("https://other.example"), { updated_at: "2023-11-15T09:00:00Z" }]) {
+        const { calls, said } = run(["--apply"], "", script, [gone, { ...kept, ...changed }]);
+        expect(changes(calls)).toEqual([]);
+        expect(said).toContain("Worked: 0. Failed: 0. Left alone: 1.");
+      }
+    });
+
+    test("an ID that only ends the same way isn't the same login", async () => {
+      const { script } = await planFor([login("bank", "Bank")], "bin");
+      expect(changes(run(["--apply"], "", script, [{ ...bank, id: "otherbank" }]).calls)).toEqual([]);
+      expect(changes(run(["--apply"], "", script, [bank]).calls)).toHaveLength(1);
+    });
+
+    test("swapping the IDs of two logins with the same name and username gets neither of them archived", async () => {
+      const now = { ...login("today", "Shop"), overview: { title: "Shop", url: "https://shop.example" }, updatedAt: 1_700_000_000 };
+      const before = { ...login("older", "Shop"), overview: now.overview, updatedAt: 1_400_000_000 };
+      const live: Live[] = [{ ...shop("today"), updated_at: "2023-11-14T22:13:20Z" }, { ...shop("older"), updated_at: "2014-05-13T16:53:20Z" }];
+      const binOlder = async (held: (typeof now)[]) => {
+        const all = (await load("a.1pux", onePassword(held))).items;
+        const { script } = exportOnePasswordCliScript(all, { [all.find((i) => i.updatedAt?.startsWith("2014"))!.id]: { action: "bin" } });
+        return changes(run(["--apply"], "", script, live).calls);
+      };
+      expect(await binOlder([now, before])).toEqual(["item delete --vault=Personal --archive -- older"]);
+      expect(await binOlder([{ ...now, uuid: before.uuid }, { ...before, uuid: now.uuid }])).toEqual([]);
+    });
+
+    test.each([
+      ["a website called what 1Password calls something else", "https://old-forum.example/", "https://bank.example/login"],
+      ["a website that 1Password doesn't have", "https://old-forum.example/", null],
+      ["a backslash", "https://old-forum.example\\@bank.example", "https://bank.example/login"],
+      ["a backslash and more", `https://old-forum.example\\${"a".repeat(300)}@bank.example`, "https://bank.example/login"],
+      ["a backslash in another kind of address", "ssh://old-forum.example\\@bank.example", "https://old-forum.example/"],
+      ["a phone app", "android://old-forum.example@bank.example", "https://bank.example/login"],
+      ["a phone app, the other way round", "https://bank.example", "android://key@bank.example/"],
+      ["a port and an @", "https://old-forum.example:443/@x", null],
+      ["two with a port and an @", "https://old-forum.example:443/@x", "https://bank.example:443/@y"],
+      ["extra slashes", "https:///old-forum.example/", null],
+      ["extra backslashes", "https:\\\\old-forum.example/", null],
+      ["nothing but the start of an address", "https://", null],
+      ["nothing but the end of one", "?old-forum.example", null],
+      ["no address, when 1Password's has a port and an @", "", "https://bank.example:443/@y"],
+      ["no address, when 1Password's makes no sense", "", "https://bank.example:x/"],
+      ["two that make no sense", "https://sam:x/1@old-forum.example", "https://sam:x/1@bank.example"],
+      ["one slash", "https:/old-forum.example", "https:/bank.example"],
+      ["backslashes in both", "https:\\\\old-forum.example\\a", "https:\\\\bank.example\\b"],
+      ["the start of an address twice", "https://https//old-forum.example", "https://https//bank.example"],
+      ["a backslash in 1Password's", "https://old-forum.example/", "ssh://old-forum.example\\@bank.example"],
+      ["a shared folder in 1Password's", "https://corp", "smb://CORP\\sam@bank.example/share"],
+      ["a file in 1Password's", "https://users", "file:///Users/sam/bank.html"],
+      ["a / in a phone app's key", "android://key/a@old-forum.example/", "android://key/b@bank.example/"],
+      ["a tab in 1Password's", "old forum.example", "https://old\tforum.example/"],
+    ])("an address can't be made to pass for another one with %s", async (_, inFile, held) => {
+      const live: Live = { ...shop("bank"), ...(held === null ? { urls: undefined } : at(held)) };
+      for (const action of ["bin", "move"] as const) {
+        const { script } = await planFor([{ ...login("bank", "Shop"), overview: { title: "Shop", url: inFile } }], action);
+        expect(changes(run(["--apply"], "Old Work", script, [live]).calls)).toEqual([]);
+      }
+    });
+
+    test("the script only gives 1Password's address a website when it's sure which one it is", async () => {
+      const sure = [
+        "https://bank.example/", "HTTPS://sam:pw@Bank.example:8080/a", "bank.example", "ssh://sam@bank.example:22", "https://bank.example/@old.example", "https://bank.example?u=https://old.example/",
+        "android://key==@bank.example/", "  https://bank.example#old.example ", "ftp://bank.example",
+      ];
+      const unsure = [
+        "https:/bank.example", "https:bank.example", "https:///bank.example", "//bank.example", "https:\\\\bank.example\\old.example", "https:443/bank.example", "https:/\\bank.example", "http://\\bank.example",
+        "ssh://old.example\\@bank.example", "https://old.example\\@bank.example", "smb://OLD\\sam@bank.example/a", "https://bank.example/old\\a", "file:///old.example/bank.example", "ssh:///old.example@bank.example",
+        "https://https://bank.example", "https://http//bank.example", "https://HTTPS:443/bank.example", "wss://ftp//bank.example", "view-source:https://bank.example", "blob:https://bank.example/a",
+        "android://old.example/a@bank.example", "AndroidApp://old.example?a@bank.example", "iosapp://old.example#@bank.example", "https://old.example:1/@bank.example", "https://sam@old.example#@bank.example",
+        "https://old.example:/bank.example", "https://ba\tnk.example", "https://old.example https://bank.example", "https://old.example, bank.example", "mailto:old@bank.example", "https://", "https://?bank.example",
+      ];
+      const { script } = await planFor([login("bank", "Bank")], "bin");
+      const reader = script.slice(script.indexOf("read_logins() {"), script.indexOf("# is_there"));
+      const list = listed([...sure, ...unsure].map((href, i) => ({ ...shop(`id${i}`), ...at(href) })), 2);
+      const read = Bun.spawnSync(["/bin/bash", "-c", `${reader}\nread_logins`], { stdin: Buffer.from(list) });
+      const websites = new TextDecoder().decode(read.stdout).trim().split("\n").map((line) => line.split("\t")[3]);
+      expect(websites.slice(0, sure.length).map((website) => website!.replace(/^android:\/\/|:\d+$/g, ""))).toEqual(sure.map(() => "bank.example"));
+      expect(websites.slice(sure.length)).toEqual(unsure.map(() => "?"));
+    });
+
+    test("an address from somewhere else in 1Password's list isn't the login's website", async () => {
+      const { script } = await planFor([{ ...login("bank", "Shop"), overview: { title: "Shop", url: "https://shop.example" } }], "bin");
+      const other = { ...shop("bank"), urls: undefined, links: [{ primary: true, href: "https://shop.example" }] };
+      expect(changes(run(["--apply"], "", script, [other]).calls)).toEqual([]);
+      expect(changes(run(["--apply"], "", script, [{ ...other, ...at("https://shop.example") }]).calls)).toHaveLength(1);
+    });
+
+    test("a login it relies on isn't counted when there's no telling which website it's for", async () => {
+      const when = { updatedAt: 1_700_000_000 };
+      const same = (id: string, url: string) => ({ ...login(id, "Shop"), ...when, details: login("a", "").details, overview: { title: "Shop", url } });
+      const { archiveCount, leftOut } = await planFor([same("gone", "https://nas.example:5000/"), same("kept", "https://nas.example:5000/@sam")], "bin");
+      expect(archiveCount).toBe(0);
+      expect(leftOut.join()).toContain("no telling which website");
+    });
+
+    test("the website matches however the address is written, and only the website goes in the script", async () => {
+      const odd = ["https://a\"b'c$(touch\u00A0pwned)$(touch${IFS}pwned)`d.example/", "https://\u202Eflipped.example\u200F/", "https://<shop>&co.example/"];
+      const unclear = [
+        ...odd,
+        "file:///Users/hush", "https://sam:hush#2@shop.example/", "https://sam:hush/2@shop.example/", "https://sam:hush?2@shop.example/", "sam:hush@nas:99999",
+        "https://sam:12345#hush@nas.example/", "https://sam:hush@shop.example/@sam", "https://sam:hu@sh/hush@shop.example/", "https://sam:hush", "sam:hush", "sam:hush%40nas.example",
+        "https://sam:hush%40nas.example/", "https://sam%3Ahush%40nas.example/", "https://nas:5000/sam@shop.example", "https:/sam:hush@shop.example/", "https:sam:hush@shop.example",
+        "https://shop.example\t/a\nb", "mailto:sam@shop.example", "https://[fe80::1%25en0]/", "?hush", "//shop.example/a", "https:///sam:hush@shop.example/", "My Shop",
+        "https://shop.example\\@other.example/", "https://CORP\\sam:hush@shop.example/", "https:\\\\shop.example\\a", "https://shop.example/a\\b", "https://sam:hush@a b.example/",
+        "https:/shop.example", "https://https://shop.example/", "https://https//shop.example/", "android://hush/a@com.shop.app/", "\u0001https://shop.example/", "https://shop.example:8080/sam%40hush", `https://${"long.".repeat(60)}example/`,
+      ];
+      const addresses = [
+        "https://Shop.Example/Path?token=hush#hush", "HTTP://shop.example:8080", "https://hush:hush@shop.example/", "shop.example/login?hush", "", "http://caffè.example/é",
+        "https://例え.jp/?q=hush", "android://hush@com.shop.app/",
+        "https://[::1]:8080/hush", "https://shop.example/@sam", "ssh://sam:hush@shop.example:22", "https://sam:hush@b.example/",
+        "https://a.example/ c", "https://Straße.example./",
+      ];
+      const held = [...addresses, ...unclear].map((url, i) => ({ ...login(`id${i}`, "Shop"), overview: { title: "Shop", url } }));
+      const all = (await load("a.1pux", onePassword(held))).items;
+      const { script, leftOut } = exportOnePasswordCliScript(all, Object.fromEntries(all.map((i) => [i.id, { action: "move" as const, targetVault: "Old Work" }])));
+      expect(script).not.toContain("hush");
+      expect(leftOut).toEqual([expect.stringContaining(`Left out ${unclear.length}, because there's no telling which website`)]);
+      const live = addresses.map((href, i): Live => ({ ...shop(`id${i}`), ...(href ? at(href, odd[i % 4] ?? "https://second.example") : { urls: undefined }) }));
+      const urls = (one: Live) => one.urls as { href: string }[] | undefined;
+      const lastIsMain = live.map((one) => ({ ...one, urls: urls(one) && [...urls(one)!].reverse() }));
+      const noneIsMain = live.map((one) => ({ ...one, urls: urls(one)?.map(({ href }) => ({ href, primary: false })) }));
+      for (const [list, indent, language] of [[live, 2, ""], [lastIsMain, undefined, "ja_JP.eucJP"], [noneIsMain, 2, "en_GB.UTF-8"]] as const) {
+        const { said, calls, files } = run(["--apply"], "Old Work", script, list, indent, language);
+        expect(said).toContain(`Worked: ${addresses.length}. Failed: 0. Left alone: 0.`);
+        expect(changes(calls)).toHaveLength(addresses.length);
+        expect(files).not.toContain("pwned");
+      }
+    });
+
+    test("ordinary logins still match, whatever is in their names", async () => {
+      const names = [
+        "It's \"quoted\"", "back\\slash \\n \\", "$(touch pwned) `touch pwned`", "Tom & <Jerry>", "Caffè 😀 日本語", "* ? [a-z]", " spaces  either side ",
+        "tab\tand\nline", "\u202E'; touch pwned; echo '", "\u202E\\'; touch pwned; echo \\'", "\u202E' $(touch pwned) `touch pwned`", "\u202Eflipped\u200F", "odd\u2028line\u2029", "a\u007F\u0085\u0001", "{\"id\":\"a\"}", "ends with \\",
+      ];
+      const held = names.map((name, i) => login(`id${i}`, name, i ? name : ""));
+      const all = (await load("a.1pux", onePassword(held))).items;
+      expect(all).toHaveLength(names.length);
+      const { script } = exportOnePasswordCliScript(all, Object.fromEntries(all.map((i) => [i.id, { action: "move" as const, targetVault: "Old Work" }])));
+      const live = names.map((name, i): Live => ({ id: `id${i}`, title: name, additional_information: i ? name : "\u2014", ...at(`https://${`id${i}`.length}.example`) }));
+      for (const [indent, language] of [[undefined, ""], [2, "en_GB.UTF-8"], [2, "ja_JP.eucJP"], [2, "zh_CN.GB18030"]] as const) {
+        const { said, calls, files } = run(["--apply"], "Old Work", script, live, indent, language);
+        expect(said).toContain(`Worked: ${names.length}. Failed: 0. Left alone: 0.`);
+        expect(changes(calls)).toHaveLength(names.length);
+        expect(files).not.toContain("pwned");
+      }
+    });
+
+    // Some older ways of writing Japanese, Korean and Chinese can read the end of a letter and a quote mark as one letter
+    test.each(["en_GB.UTF-8", "ja_JP.eucJP", "ja_JP.SJIS", "ko_KR.eucKR", "ko_KR.CP949", "zh_CN.eucCN", "zh_CN.GB18030", "zh_TW.Big5"])(
+      "a name can't run anything on a computer set to %s",
+      async (language) => {
+        const trap = "\u65E5";
+        const held = [login("bank", `Bank ${trap}`, `$(touch pwned)${trap}`), login("two", `Shop ${trap}`, "$(touch pwned)")];
+        const all = (await load("a.1pux", onePassword(held, `Mine ${trap}`))).items;
+        const { script } = exportOnePasswordCliScript(all, {
+          [all[0]!.id]: { action: "bin" },
+          [all[1]!.id]: { action: "move", targetVault: `$(touch pwned)${trap}` },
+        });
+        for (const args of [[], ["--apply"]]) {
+          const { calls, files } = run(args, "x", script, [{ id: "bank", title: "Something else" }], 2, language);
+          expect(changes(calls)).toEqual([]);
+          expect(files).not.toContain("pwned");
+        }
+        const star = await planFor([login("bank", "Bank", "sam\u00FF*")], "bin");
+        const other: Live = { ...bank, additional_information: "sam\u00FFsomebody else" };
+        expect(changes(run(["--apply"], "", star.script, [other], 2, language).calls)).toEqual([]);
+      },
+    );
+
+    test("an empty 1Password, or a list it can't read, changes nothing", async () => {
+      const { script } = await planFor([login("bank", "Bank")], "bin");
+      expect(changes(run(["--apply"], "", script, []).calls)).toEqual([]);
+      const broken = script.replace("op item list --categories=Login", "echo '[{\"id\":\"bank\",\"title\":\"Ba' #");
+      expect(broken).not.toBe(script);
+      expect(changes(run(["--apply"], "", broken, [bank]).calls)).toEqual([]);
+    });
   });
 
   test("the sample's script can't change a real 1Password", () => {
@@ -863,17 +1261,253 @@ describe("the 1Password script, run for real against a stand-in", () => {
     const { code, said, calls, files } = run(["--apply"], "Old Work");
     expect(code).toBe(1);
     expect(changes(calls)).toHaveLength(3);
-    expect(said).toContain("Worked: 2. Failed: 1.");
-    expect(said).toContain("FAILED  It's $(touch pwned) bad (sam)");
+    expect(said).toContain("Worked: 2. Failed: 1. Left alone: 0.");
+    expect(said).toContain("FAILED  It's $(touch pwned) bad (sam, bad.example)");
     expect(files).not.toContain("pwned");
   });
 
   test("changes nothing if a vault is missing or 1Password is locked", () => {
-    for (const [vaults, message] of [["Something Else", 'no vault called "Old Work"'], ["locked", "Could not open 1Password"]] as const) {
+    for (const [vaults, message] of [["Something Else", 'no vault called "Old Work"'], ["locked", "Could not open 1Password"], ["cut off", "Could not open 1Password"]] as const) {
       const { code, said, calls } = run(["--apply"], vaults);
       expect(code).toBe(1);
       expect(said).toContain(message);
       expect(changes(calls)).toEqual([]);
     }
   });
+});
+
+describe("a password never turns up where it shouldn't", () => {
+  const SECRET = "Hunter-22-hush";
+  /** Everything that says it has no passwords in it, or that's shown on the page. */
+  const seen = async (items: VaultItem[]) => {
+    const all = (action: "close_first" | "move") => Object.fromEntries(items.map((i) => [i.id, { action, targetVault: "Old" }]));
+    const { items: sorted } = await classifyVaultItems(items);
+    const spare = items.map((i) => ({ ...i, id: `${i.id}-2`, url: "https://shop.example" }));
+    return [
+      exportCloseFirstChecklistHtml(sorted, all("close_first")).html,
+      exportOnePasswordCliScript(items, all("move")).script,
+      ...sorted.map(({ item }) => JSON.stringify([item.title, item.username, item.canonicalDomain, shownAddress(item.url)])),
+      ...differentEndings([...items, ...spare]).values(),
+    ].join("\n");
+  };
+  const holding = async (loginFields: object[], overview: object = { title: "Forum", url: "https://forum.example" }) =>
+    (await load("a.1pux", onePassword([{ uuid: "u1", categoryUuid: "001", updatedAt: 1_700_000_000, overview, details: { loginFields } }]))).items;
+
+  test("a password box with user or email in its name isn't the username", async () => {
+    for (const name of ["user[password]", "user_password", "email_password", "userpass", "username_password", "user_pwd", "userPin", "user_pin", "user[otp]", "Email passcode", "userpw", "userpin", "emailpw", "usermdp", "user_kennwort", "user_psw", "user_key", "user_confirm", "user[confirm]", "userAnswer", "user_hint", "user[clave]", "user_memorable_word", "user_verify", "userVerification", "userNewPin", "userPinCode",
+      "user_pincode", "userPincode", "user[totp]", "user[security_code]", "user_access_code", "user[mfa_code]", "user_recovery_code", "emailCode", "user[maiden_name]", "user[cvv]", "UserCode", "user_2fa", "user_3ds",
+      "user_sifre", "user_losenord", "user_jelszo", "user_\u5bc6\u7801", "user_\u{1F511}", "user_pasword", "user_old_password", "sifre_username", "user"]) {
+      const box = { name, designation: "password", fieldType: "P", value: SECRET };
+      const marked = name === "user";
+      for (const boxes of [[box], [{ designation: "username", name: "user", value: "" }, box], ...(marked ? [] : [[{ name, value: SECRET }]])]) {
+        const items = await holding(boxes);
+        expect([name, items[0]!.username]).toEqual([name, ""]);
+        expect(await seen(items)).not.toContain("hush");
+      }
+    }
+  });
+
+  test("the password isn't taken for the username, whatever its box is called", async () => {
+    const password = { name: "pw", designation: "password", fieldType: "P", value: SECRET };
+    for (const name of ["user_confirm", "user_code", "username", "email", "user_x", "confirm_email"]) {
+      for (const value of [SECRET, ` ${SECRET} `]) {
+        const items = await holding([password, { name, fieldType: "T", value }]);
+        expect([name, items[0]!.username]).toEqual([name, ""]);
+        expect(await seen(items)).not.toContain("hush");
+      }
+    }
+    // It could be a username that's the same as the password, so somebody has to be told
+    expect((await holding([password, { name: "username", fieldType: "T", value: SECRET }]))[0]!._extras).toEqual(["extra fields"]);
+    const spare = await holding([password, { name: "new", fieldType: "P", value: "Another-hush" }, { name: "user_new", fieldType: "T", value: "Another-hush" }]);
+    expect(spare[0]!.username).toBe("");
+  });
+
+  test("the username is still found when nothing says which box it is", async () => {
+    const twice = await holding([{ name: "email", value: "sam@x.example" }, { name: "verify_email", value: "sam@x.example" }, { name: "pw", designation: "password", fieldType: "P", value: SECRET }]);
+    expect(twice[0]).toMatchObject({ username: "sam@x.example" });
+    expect(twice[0]!._extras).toBeUndefined();
+    for (const name of ["passenger_email", "secretary_email", "passport_user", "confirm_email", "user_confirm", "verify_email", "emailVerification", "user_email_verify"]) {
+      const items = await holding([{ name, fieldType: "E", value: "sam@x.example" }, { name: "pw", designation: "password", fieldType: "P", value: SECRET }]);
+      expect([name, items[0]!.username]).toEqual([name, "sam@x.example"]);
+      expect((await holding([{ name, fieldType: "E", value: "sam@x.example" }]))[0]).toMatchObject({ username: "sam@x.example", _secretPassword: undefined });
+    }
+    const password = { name: "user[password]", fieldType: "P", value: SECRET };
+    for (const name of ["user_session[email]", "username", "Email address", "user_login", "user[id]", "user1", "txtUserName", "ctl00$MainContent$UserNameTextBox", "j_username", "os_username", "session[username_or_email]", "loginForm:userId", "USER"]) {
+      const items = await holding([{ name: "email", value: "" }, password, { name, fieldType: "T", value: "sam" }]);
+      expect([name, items[0]!.username, items[0]!._secretPassword]).toEqual([name, "sam", SECRET]);
+    }
+  });
+
+  test("a box with an odd name is only the username if it has an email address in it, and it's never dropped without a word", async () => {
+    const password = { name: "pw", designation: "password", fieldType: "P", value: SECRET };
+    for (const name of ["shipping_email", "UserCode", "user_spinner"]) {
+      expect((await holding([password, { name, fieldType: "T", value: "sam@x.example" }]))[0]).toMatchObject({ username: "sam@x.example" });
+      for (const value of ["sam", "rex and sam@x.example"]) expect((await holding([password, { name, fieldType: "T", value }]))[0]).toMatchObject({ username: "", _extras: ["extra fields"] });
+    }
+    for (const name of ["user_password", "user_old_password", "user_pin", "user_token"]) {
+      expect((await holding([password, { name, fieldType: "T", value: "P@ss.example" }]))[0]).toMatchObject({ username: "", _extras: ["extra fields"] });
+    }
+    // A password box is never the username, whatever it's called and whether or not 1Password has marked it
+    expect((await holding([{ name: "user", fieldType: "P", value: SECRET }, { name: "email", fieldType: "E", value: "sam@x.example" }]))[0]).toMatchObject({ username: "sam@x.example" });
+    // Buttons and hidden boxes only count when there's nothing else
+    const button = { name: "user_login", fieldType: "B", value: "Sign in" };
+    expect((await holding([password, button, { name: "email", fieldType: "E", value: "sam@x.example" }]))[0]).toMatchObject({ username: "sam@x.example" });
+    expect((await holding([password, { ...button, value: "sam" }]))[0]).toMatchObject({ username: "sam" });
+    // With no other password, and no sign it's an email box, this could be a password with an @ in it
+    expect((await holding([{ name: "user_sifre", fieldType: "T", value: "P@ss.hush" }]))[0]).toMatchObject({ username: "" });
+  });
+
+  test.each([
+    `https://sam:${SECRET}@shop.example/`, `https://sam:${SECRET}#22@shop.example/`, `https://sam:x#${SECRET}@shop.example/a?b=c`, `https://sam:x/${SECRET}@shop.example/`,
+    `https://sam:x?${SECRET}@shop.example/`, `sam:${SECRET}@nas:99999`, `https://sam:${SECRET}@my nas/`, `ftp://sam:${SECRET}@files.example/a`, `https://sam:x\\${SECRET}@shop.example/`,
+    `https://${SECRET}@shop.example/`, `https://sam:${SECRET}@/`, `https://sam:5000/${SECRET}@shop.example/`, `https://sam:12345#${SECRET}@shop.example/`,
+    `https://CORP\\sam:${SECRET}@shop.example/`, `https://CORP/sam:${SECRET}@shop.example/`, `CORP\\sam:${SECRET}@shop.example`, `ftp://CORP\\sam:${SECRET}@files.example/`, `smb://CORP;sam:${SECRET}@files.example/a`,
+    `https://CORP\\sam:x?${SECRET}@shop.example/`, `https://sam@home.example/x:${SECRET}@shop.example/`, `https://sam:${SECRET}%40shop.example/`, `sam:${SECRET}%40shop.example`, `https://sam%3A${SECRET}%40shop.example/`,
+    `rdp://sam%3A${SECRET}@y%40shop.example/`, `rdp://%3A${SECRET}?@shop.example`, `https://sam%3Ax@${SECRET}%40shop.example`, `https://sam:x@${SECRET}\\%%40shop.example/`, `https://sam:@|${SECRET}\\%40nas.example/`, `rdp://sam:@://${SECRET}\uFF20nas.example/`, `https://shop.example/a#sam:${SECRET}=1@nas.example`,
+    `https://sam\uFF1A${SECRET}\uFF20shop.example/`, `https://sam:${SECRET}`, `sam:${SECRET}`, `sam:x@${SECRET}`, `sam:${SECRET}@shop.example`, `https://sam@nas:${SECRET}`, `https://shop.example/sam%3A${SECRET}%40nas.example`,
+    `https://shop.example/a?loginuse=admin&loginpas=${SECRET}`, `https://shop.example/a?pw=${SECRET}`, `https://shop.example/a?p=${SECRET}`, `https://shop.example/a?${SECRET}`, `https://shop.example/a#${SECRET}`, `https://shop.example/a#sam:${SECRET}`,
+    `https://shop.example/a;user=sam;password=${SECRET}`, `https://shop.example/a;${SECRET}`, `https://shop.example/a/password=${SECRET}/b`, `https://shop.example/#/a/password=${SECRET}`, `https://sam?1:${SECRET}@shop.example/`,
+    `https://nas.example:P@${SECRET}`, `https://nas.example:P@${SECRET}:80/a`, `https://nas.example:P@${SECRET}./`, `ssh://nas.example:%3Bx@${SECRET}%/`, `ssh://${SECRET}%40nas.example`, `https://nas.example/login!${SECRET}`, `https://nas.example$${SECRET}`,
+    `https://nas.example\t${SECRET}`, `https://nas.example\n${SECRET}/a`, `ssh://nas.example\t${SECRET}`, `nas.example\r\n${SECRET}`, `https://nas.example\u00ad${SECRET}`, `https://nas.example\u200b${SECRET}`, `https://nas.example\u2060${SECRET}/`, `androidapp://com.shop.app\t${SECRET}`,
+    `https://sam:x@${SECRET}\ufe6bnas.example`, `ssh://sam:@${SECRET}\ufe6bnas.example`, `https://sam\ufe55${SECRET}\ufe6bnas.example`, `iosapp://[::1]?p=${SECRET}]`, `https://nas.example;password=P@${SECRET}.x`, `android://key==@${SECRET}@com.shop.app`, `android://${SECRET}:x@com.shop.app`, `android://sam:/${SECRET}@com.shop.app`,
+    `android://sam:${SECRET}@com.shop.app`, `iosapp://sam:\\${SECRET}@com.shop.app/a`, `androidapp://sam@corp.example:${SECRET}@com.shop.app`, `androidapp://sam:x%40${SECRET}`,
+    `sqlserver://db.example;user=sa;password=${SECRET}`, `sqlserver://db.example:1433;user=sa;password=${SECRET}`, `sqlserver://db.example\\SQLEXPRESS;user=sa;password=${SECRET}`, `sqlserver://db.example;user=sa;password=P@${SECRET}`, `sqlserver://db.example:1433;user=sa;password=P@${SECRET}`,
+    `https://nas.example;password=${SECRET}`, `https://nas.example&user=sam&pass=${SECRET}`, `https://nas.example,pw=${SECRET}`, `https://nas.example=${SECRET}`, `https://nas.example|${SECRET}`, `https://nas.example;${SECRET}`, `https://nas.example\uff1bpw=${SECRET}`, `https://nas.example pw=${SECRET}`,
+    `https://nas.example%3Fpw%3D${SECRET}`, `ssh://nas.example%3Bpw%3D${SECRET}`, `ssh://nas.example%3Bpw%3DP@${SECRET}`, `rtsp://192.168.1.10;user=admin;password=${SECRET}`, `ldap://dir.example;bindpw=${SECRET}`, `ldap://[::1];bindpw=${SECRET}`, `https://nas.example:bad/x;password=P@${SECRET}`,
+    `https://nas.example/login%3Fpassword%3D${SECRET}`, `https://nas.example/login&user=sam&pass=${SECRET}`, `https://nas.example/login pw=${SECRET}`, `https://nas.example/login|${SECRET}`, `https://nas.example/a/x%26${SECRET}/b`,
+    `Server=db.example;User Id=sa;Password=${SECRET}`, `nas.example;password=${SECRET}`, `nas.example&user=sam&pass=${SECRET}`, `nas.example, password=${SECRET}`, `nas.example;password=P@${SECRET}`, `user=sa password=${SECRET}`, `nas.example,${SECRET}`, `//nas.example&${SECRET}`, `https://nas.example;pw=${SECRET}:1/@sam`,
+    `androidapp://com.shop.app?pw=${SECRET}`, `androidapp://com.shop.app;pw=${SECRET}`, `android://key==@com.shop.app/x;pw=${SECRET}`,
+    `https:/sam:${SECRET}@shop.example/`, `ssh://sam:x\\${SECRET}@box.example`, `ssh://sam:${SECRET}\\x@box.example`, `https://sam:x@y/${SECRET}@shop.example/`, `https://sam:P@${SECRET}#1@shop.example/`, `https://sam:/${SECRET}/@shop.example/`, `//sam:${SECRET}@shop.example/`, `https:///sam:${SECRET}@shop.example`, `https://sam:x@y${SECRET}@shop.example/`,
+  ])("one in a web address stays off the page, the checklist and the script: %s", async (url) => {
+    for (const title of ["Shop", ""]) {
+      const items = await holding([{ designation: "username", value: "sam" }, { designation: "password", value: "pw" }], { title, url });
+      expect(await seen(items)).not.toMatch(/hush|hunter/i);
+      expect(items[0]!.url).toBe(url); // the clean file still gets all of it
+    }
+  });
+
+  test("two logins with only the sign in part different are pointed out, without showing it", () => {
+    const pair = (...urls: string[]) => [...differentEndings(urls.map((url, i) => ({ id: `${i}`, url, username: "sam" }))).values()];
+    expect(pair("https://sam:one@nas.example/", "https://sam:two@nas.example/")).toEqual([HIDDEN_SIGN_IN, HIDDEN_SIGN_IN]);
+    expect(pair("https://sam:one@nas.example/?a=1", "https://nas.example/?a=1")).toEqual([HIDDEN_SIGN_IN, "?a=(hidden)"]);
+    expect(pair("https://sam:one@nas.example/", "http://sam:one@www.nas.example")).toEqual([]);
+  });
+
+  test("the website is still shown when there's a sign in part before it", () => {
+    for (const [url, shown] of [
+      ["https://sam:pw@www.nas.example/admin", "nas.example/admin"],
+      ["https://sam:p%23w!@nas.example/", "nas.example"],
+      ["https://sam%40shop.example:pw@nas.example/", "nas.example"],
+      ["https://sam:p#w@nas.example/", "Website hidden, as there might be a password in it"],
+      ["https://social.example/@sam", "social.example/@sam"],
+      ["http://nas.example:5000/@sam", "nas.example"],
+      ["http://nas.example:5000/inbox/sam@shop.example", "nas.example"],
+      ["https://[::1]:8080/inbox/sam@shop.example", "[::1]"],
+      ["https://sam:pw@nas.example/inbox/sam@shop.example", "Website hidden, as there might be a password in it"],
+      ["android://key==@com.shop.app/", "key==@com.shop.app"],
+      ["https://CORP\\sam:pw@intranet.example/", "CORP"],
+      ["https://sam@shop.example/a", "shop.example/a"],
+      ["sam@shop.example/a", "shop.example/a"],
+      ["https://shop.example/a:b/c", "shop.example"],
+      ["https://wiki.example/w/Special:Login", "wiki.example/w"],
+      ["android://key==@com.shop.app/a:b", "key==@com.shop.app"],
+      ["https://shop.example/a?next=b:c@d", "shop.example/a"],
+      ["https://shop.example/login;id=1", "shop.example/login"],
+      ["https://shop.example/a/id=1/b", "shop.example/a"],
+      ["My Shop", "My Shop"],
+      ["Marks & Spencer", "Marks & Spencer"],
+      ["https://sam:pw@localhost:8080/a", "localhost:8080/a"],
+      ["https://sam:pw@nas/", "Website hidden, as there might be a password in it"],
+      ["ssh://sam%3Apw%40nas.example", "Website hidden, as there might be a password in it"],
+      ["https://sam:pw@192.168.1.10:5000/a", "192.168.1.10:5000/a"],
+      ["Tesco (Groceries), home", "Tesco (Groceries), home"],
+      ["https://nas.example;password=x", "nas.example"],
+      ["sqlserver://db.example\\SQLEXPRESS;user=sa;password=x", "db.example\\SQLEXPRESS"],
+      ["https://nas.example&user=sam&pass=x", "nas.example"],
+      ["nas.example user=sam pass=x", "nas.example"],
+      ["Server=db.example;Password=x", "Website hidden, as there might be a password in it"],
+      ["https://caf\u00e9.example/men\u00fc/start", "caf\u00e9.example/men\u00fc/start"],
+      ["https://\u{1F4A9}.example/", "\u{1F4A9}.example"],
+      ["https://*.shop.example/", "*.shop.example"],
+      ["https://my_nas-2.example:5000/a_b/~sam/c-d.html", "my_nas-2.example:5000/a_b/~sam/c-d.html"],
+      ["https://shop.example/start/Hush%2322/12.ts", "shop.example/start"],
+      ["https://[fe80::1]:8080/a", "[fe80::1]:8080/a"],
+      ["ssh://box.example/home/sam", "box.example/home/sam"],
+      ["https://sam:49210387", "Website hidden, as there might be a password in it"],
+      ["https://nas.example:49210", "nas.example:49210"],
+    ] as const) expect(shownAddress(url)).toBe(shown);
+  });
+
+  test("a login's own password isn't shown as a port or a page", async () => {
+    const [login] = await holding([{ designation: "username", value: "sam" }, { designation: "password", value: "49210" }], { title: "NAS", url: "sam:49210" });
+    expect(shownAddress(login!.url, login!._secretPassword)).toBe("sam");
+    expect(await seen([login!])).not.toContain("'sam:49210'");
+    expect(exportOnePasswordCliScript([login!], { [login!.id]: { action: "bin" } }).script).not.toContain("49210");
+    expect(shownAddress("https://nas.example:5000/a/hush/b", "hush")).toBe("nas.example:5000/a");
+    expect(shownAddress("https://nas.example:5000/a/hush/b", "nas.example")).toBe("nas.example:5000/a/hush/b");
+    for (const [password, url] of [["Hush/22", "http://tv.example:8080/live/sam/Hush/22/12.ts"], ["Hush:22", "http://tv.example:8080/live/sam/Hush:22/12.ts"], ["Hush-22", "http://tv.example:8080/live/sam/x_Hush-22.ts"], ["Hush#22", "http://tv.example:8080/live/sam/Hush%2322/12.ts"]] as const) {
+      expect(shownAddress(url, password)).toBe("tv.example:8080/live/sam");
+    }
+    // Two that only look the same because a part of each was left off are still pointed out
+    const portals = ["north", "south"].map((team, i) => ({ id: `${i}`, url: `https://portal.example/acme-${team}`, username: "sam", _secretPassword: "acme" }));
+    expect(portals.map((one) => shownAddress(one.url, "acme"))).toEqual(["portal.example", "portal.example"]);
+    expect([...differentEndings(portals).values()]).toEqual(["(hidden)", "(hidden)"]);
+    const live = ["Hush-22", "Hush-23"].map((password, i) => ({ id: `${i}`, url: `https://tv.example/#/live/sam/${password}`, username: "sam", _secretPassword: password }));
+    expect([...differentEndings(live).values()]).toEqual(["(hidden)", "(hidden)"]);
+    expect([...differentEndings([{ ...live[0]!, url: "https://tv.example/#/live/x%2322" }, live[1]!]).values()]).toEqual(["#(hidden)", "(hidden)"]);
+  });
+
+  test("logins with only something odd after the website different are never put together", async () => {
+    const urls = ["https://nas.example", "https://nas.example;tenant=a", "https://nas.example;tenant=b", "ssh://nas.example%3Ba", "ssh://nas.example%3Bb", "androidapp://com.shop.app?a=1", "androidapp://com.shop.app?a=2"];
+    const items = parseBitwardenJson(bitwarden(urls.map((uri) => ({ uri }))), "a.json").items;
+    expect(items.map((i) => i.canonicalDomain)).toEqual([...urls.slice(0, 5).map(() => "nas.example"), "shop.com", "shop.com"]);
+    expect((await binCopies(items)).bins).toEqual([]);
+    expect(parseBitwardenJson(bitwarden([{ uri: "ssh://caf%C3%A9.example" }]), "a.json").items[0]!.canonicalDomain).toBe("caf\u00e9.example");
+  });
+
+  test("a name can't add anything to the checklist", async () => {
+    const [login] = await holding([{ designation: "username", value: "<i>sam</i>" }], { title: "<img src=x onerror=alert(1)>", url: "https://<b>.example" });
+    const { items } = await classifyVaultItems([login!]);
+    const { html } = exportCloseFirstChecklistHtml(items, { [login!.id]: { action: "close_first" } });
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
+    expect(html).not.toMatch(/<img|<i>|<b>/);
+  });
+});
+
+describe("one tap never bins an address that holds something else", () => {
+  test.each([
+    ["a password", "https://bob:other-secret@shop.example/", "https://shop.example/"],
+    ["another password", "https://bob:one@shop.example/", "https://bob:two@shop.example/"],
+    ["a username", "https://bob@shop.example/", "https://shop.example/"],
+    ["another folder on a file server", "ftp://files.example/company-b", "ftp://files.example/company-a"],
+    ["another kind of address", "ftp://files.example/", "https://files.example/"],
+    ["another user on a computer", "ssh://root@box.example", "ssh://admin@box.example"],
+  ])("%s", async (_, copy, kept) => {
+    const items = parseBitwardenJson(bitwarden([{ uri: kept, notes: "Kept" }, { uri: copy }]), "a.json").items;
+    expect((await binCopies(items)).bins).toEqual([]);
+    const same = parseBitwardenJson(bitwarden([{ uri: copy, notes: "Kept" }, { uri: copy }]), "a.json").items;
+    expect((await binCopies(same)).bins).toHaveLength(1);
+  });
+
+  test("two copies of a phone app still match, whatever its key is", async () => {
+    const items = parseBitwardenJson(bitwarden([{ uri: "android://one@com.shop.app/" }, { uri: "android://two@com.shop.app/" }]), "a.json").items;
+    expect((await binCopies(items)).bins).toHaveLength(1);
+  });
+});
+
+test("a Bitwarden file with something in it that isn't text is left out, because it would be read as blank", async () => {
+  const [login] = JSON.parse(bitwarden([{}])).items;
+  const file = (item: object) => load("a.json", JSON.stringify({ encrypted: false, folders: [], items: [item] }));
+  for (const odd of [
+    { ...login, notes: 1234 }, { ...login, notes: { pin: 1234 } }, { ...login, name: 5 }, { ...login, login: { ...login.login, uris: [{ uri: 5 }] } },
+    { ...login, login: { ...login.login, uris: ["https://shop.example"] } }, { ...login, login: { ...login.login, uris: { uri: "https://shop.example" } } },
+    { ...login, login: { ...login.login, uris: [["https://shop.example"]] } },
+  ]) {
+    const { items, warnings } = await file(odd);
+    expect(items).toEqual([]);
+    expect(warnings.join()).toContain("was left out");
+  }
+  for (const fine of [{ ...login, notes: null }, { ...login, login: { ...login.login, uris: null } }, { ...login, login: { username: "sam" } }, { ...login, login: { ...login.login, uris: [{ match: null, uri: null }, null] } }]) {
+    expect((await file(fine)).items).toHaveLength(1);
+  }
 });

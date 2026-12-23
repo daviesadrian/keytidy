@@ -1,17 +1,22 @@
 import type { ParseResult, VaultItem } from "../types";
 import { extractEmailDomain, getCanonicalDomain } from "../utils/domain";
-import { stableItemId } from "../utils/hash";
+import { distinct, stableItemId } from "../utils/hash";
+import { checkCount, MOST_TEXT, MOST_TEXT_MB, readJson, TooMuchInFile } from "../utils/limits";
 
-const MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024; // 64 MB cap protects against ZIP bombs
+const TOO_BIG = `The logins inside come to more than ${MOST_TEXT_MB} MB.`;
+
+const DAMAGED = "The file is damaged, so export it from 1Password again.";
+
+/** How much is handed over to be unpacked at once. A browser unpacks all of it before anybody can say stop. */
+const ONE_HELPING = 16_384;
 
 async function inflateRawBounded(payload: Uint8Array, maxBytes: number): Promise<Uint8Array | null> {
-  const copy = new Uint8Array(payload.byteLength);
-  copy.set(payload);
-
+  let at = 0;
   const source = new ReadableStream<BufferSource>({
-    start(controller) {
-      controller.enqueue(copy);
-      controller.close();
+    pull(controller) {
+      if (at >= payload.byteLength) return controller.close();
+      controller.enqueue(payload.slice(at, at + ONE_HELPING));
+      at += ONE_HELPING;
     },
   });
 
@@ -45,12 +50,25 @@ async function inflateRawBounded(payload: Uint8Array, maxBytes: number): Promise
   return out;
 }
 
+const CRC_TABLE = Int32Array.from({ length: 256 }, (_, i) => {
+  let value = i;
+  for (let bit = 0; bit < 8; bit++) value = value & 1 ? (value >>> 1) ^ 0xedb88320 : value >>> 1;
+  return value;
+});
+
+/** The checksum every zip file keeps for what's inside it, which shows if any of it has been damaged since. */
+function crc32(data: Uint8Array): number {
+  let crc = -1;
+  for (let i = 0; i < data.length; i++) crc = CRC_TABLE[(crc ^ data[i]!) & 0xff]! ^ (crc >>> 8);
+  return ~crc >>> 0;
+}
+
 /**
  * Minimal, zero-dependency, bounds-checked ZIP central-directory reader using
- * native Web `DecompressionStream("deflate-raw")`. Enforces a 64 MB streaming
- * decompressed byte cap to protect against ZIP bombs.
+ * native Web `DecompressionStream("deflate-raw")`. Stops unpacking once there's
+ * more than MOST_TEXT, so a small file can't turn into a huge one.
  */
-async function extractZipEntryText(bytes: Uint8Array, targetFileName: string): Promise<{ text: string | null; error?: string }> {
+async function extractZipEntryText(bytes: Uint8Array, targetFileName: string): Promise<{ text: string | null; size?: number; error?: string }> {
   if (bytes.length < 22) return { text: null, error: "File is too small to be a valid .1pux archive." };
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
@@ -79,6 +97,7 @@ async function extractZipEntryText(bytes: Uint8Array, targetFileName: string): P
     if (cursor + 46 > bytes.length || view.getUint32(cursor, true) !== 0x02014b50) break;
 
     const method = view.getUint16(cursor + 10, true);
+    const checksum = view.getUint32(cursor + 16, true);
     const compressedSize = view.getUint32(cursor + 20, true);
     const uncompressedSize = view.getUint32(cursor + 24, true);
     const nameLength = view.getUint16(cursor + 28, true);
@@ -98,8 +117,8 @@ async function extractZipEntryText(bytes: Uint8Array, targetFileName: string): P
     if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localHeaderOffset === 0xffffffff) {
       return { text: null, error: "ZIP64 entries are not supported." };
     }
-    if (uncompressedSize > MAX_UNCOMPRESSED_BYTES) {
-      return { text: null, error: "export.data exceeds the 64 MB safety cap." };
+    if (uncompressedSize > MOST_TEXT) {
+      return { text: null, error: TOO_BIG };
     }
     if (localHeaderOffset + 30 > bytes.length || view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
       return { text: null, error: "Corrupted local file header inside .1pux archive." };
@@ -114,17 +133,17 @@ async function extractZipEntryText(bytes: Uint8Array, targetFileName: string): P
 
     const payload = bytes.subarray(dataStart, dataStart + compressedSize);
     if (method === 0) {
-      if (payload.byteLength > MAX_UNCOMPRESSED_BYTES) {
-        return { text: null, error: "export.data exceeds the 64 MB safety cap." };
+      if (payload.byteLength > MOST_TEXT) {
+        return { text: null, error: TOO_BIG };
       }
-      return { text: strict.decode(payload) };
+      return crc32(payload) === checksum ? { text: strict.decode(payload), size: payload.byteLength } : { text: null, error: DAMAGED };
     }
     if (method === 8) {
-      const inflated = await inflateRawBounded(payload, MAX_UNCOMPRESSED_BYTES);
+      const inflated = await inflateRawBounded(payload, MOST_TEXT);
       if (!inflated) {
-        return { text: null, error: "Could not decompress export.data (corrupt stream or exceeded 64 MB cap)." };
+        return { text: null, error: `The logins inside are damaged, or they come to more than ${MOST_TEXT_MB} MB.` };
       }
-      return { text: strict.decode(inflated) };
+      return crc32(inflated) === checksum ? { text: strict.decode(inflated), size: inflated.byteLength } : { text: null, error: DAMAGED };
     }
     return { text: null, error: `Unsupported ZIP compression method (${method}).` };
   }
@@ -154,8 +173,33 @@ function isBlank(v: unknown): boolean {
   return typeof v === "object" && Object.values(v).every(isBlank);
 }
 
+const PASSWORD_BOX = /pass(?!enger|port)/i;
+const SECRET_BOX = /pwd|psw|kennwort|contrase|clave|senha|wachtwoord|parol|haslo|heslo|salasana|memorable|secret(?!ar)|token|(^|[^a-z])(user|e?mail|login)?(pin|pw|mdp|otp|key)([^a-z]|$)/i;
+/** Box names are a few words long. Chrome can need gigabytes to go through a huge one, so what's in it counts as a password. */
+const LONGEST_BOX_NAME = 1000;
+const holdsSecret = (box: Bag) =>
+  box.designation === "password" || box.fieldType === "P" || asStr(box.name).length > LONGEST_BOX_NAME || PASSWORD_BOX.test(asStr(box.name)) || SECRET_BOX.test(asStr(box.name));
+const asksForUser = (box: Bag) => /user|email/i.test(asStr(box.name)) && !holdsSecret(box);
+
+/** The words in the names websites give a username box, such as user[login], j_username or ctl00$MainContent$txtEmailAddress. */
+const USERNAME_WORDS = /username|user|email|mail|login|logon|signin|name|identifier|id|account|address|phone|mobile|number|session|form|field|input|text|txt|box|ctl|maincontent|content|placeholder|body|or|os|j/g;
+
+/**
+ * Whether a box 1Password hasn't marked holds the username. Websites give their boxes names like user[password] and
+ * user_pincode, and in any language, so only names made of words for a username count. Any other name has to have an
+ * email address in it, and something to show that it isn't the password.
+ */
+function couldBeUsername(box: Bag, password: string | undefined): boolean {
+  const value = asStr(box.value).trim();
+  if (!value || !asksForUser(box)) return false;
+  const name = asStr(box.name).toLowerCase().replace(/[^a-z\u0080-\uffff]/g, ""); // only the letters
+  if (name.replace(USERNAME_WORDS, "") === "") return true;
+  return extractEmailDomain(value) !== "" && !/\s/.test(value) && (box.fieldType === "E" || password !== undefined);
+}
+
 /** Boxes people type in. The rest are buttons and tick boxes saved from the sign in page. */
 const TYPED_BOXES = new Set(["T", "E", "U", "N", "P", "A", "TEL"]);
+const isTyped = (box: Bag) => box.fieldType === undefined || TYPED_BOXES.has(asStr(box.fieldType));
 const CARRIED_OVER = new Set(["loginFields", "notesPlain", "sections", "passwordHistory", "documentAttributes"]);
 
 /** Names what a login holds that the clean files have no place for. Never the details themselves. */
@@ -164,26 +208,35 @@ function findExtras(details: Bag | undefined, overview: Bag | undefined, usernam
   const list = (v: unknown) => (Array.isArray(v) ? v.filter(isBag) : []);
 
   const addresses = [overview?.url, ...list(overview?.urls).map((u) => u.url)].map((u) => asStr(u).trim()).filter(Boolean);
-  if (new Set(addresses).size > 1) found.add("more addresses");
+  if (distinct(addresses).length > 1) found.add("more addresses");
   if (!isBlank(overview?.tags)) found.add("tags");
   if (!isBlank(details?.passwordHistory)) found.add("old passwords");
   if (!isBlank(details?.documentAttributes)) found.add("attachments");
 
   for (const box of list(details?.loginFields)) {
-    const typed = box.fieldType === undefined || TYPED_BOXES.has(asStr(box.fieldType));
     const value = asStr(box.value);
-    if (typed && value.trim() && value !== username && value !== password) found.add("extra fields");
+    if (isTyped(box) && value.trim() && value !== username && (value !== password || asksForUser(box))) found.add("extra fields");
+    if (typeof box.value !== "string" && !isBlank(box.value)) found.add("extra fields");
   }
+  const sections = list(details?.sections);
+  for (const many of [details?.loginFields, overview?.urls, details?.sections, ...sections.map((section) => section.fields)]) {
+    const unread = Array.isArray(many) ? many.filter((one) => !isBag(one)) : many;
+    if (!isBlank(unread)) found.add("extra details"); // not written the way 1Password does it
+  }
+  for (const text of [details?.notesPlain, overview?.title, overview?.url]) if (typeof text !== "string" && !isBlank(text)) found.add("extra details");
 
   let codes = 0;
-  for (const section of list(details?.sections)) {
+  for (const section of sections) {
     for (const field of list(section.fields)) {
-      if (!isBag(field.value)) continue;
+      if (!isBag(field.value)) {
+        if (!isBlank(field.value)) found.add("extra details");
+        continue;
+      }
       for (const [kind, held] of Object.entries(field.value)) {
         if (isBlank(held)) continue;
         if (kind === "file") found.add("attachments");
         // The first 2FA code is carried over. A second one isn't.
-        else if (kind !== "totp") found.add("extra fields");
+        else if (kind !== "totp" || typeof held !== "string") found.add("extra fields");
         else if (++codes > 1) found.add("another 2FA code");
       }
     }
@@ -199,6 +252,7 @@ function findExtras(details: Bag | undefined, overview: Bag | undefined, usernam
 export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string): Promise<ParseResult> {
   const warnings: string[] = [];
   let jsonText: string | null = null;
+  let textSize: number | undefined;
 
   if (bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b) {
     const extracted = await extractZipEntryText(bytes, "export.data");
@@ -212,6 +266,7 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
       };
     }
     jsonText = extracted.text;
+    textSize = extracted.size;
   } else {
     jsonText = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   }
@@ -228,8 +283,9 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
 
   let parsedRaw: unknown;
   try {
-    parsedRaw = JSON.parse(jsonText);
-  } catch {
+    parsedRaw = readJson(jsonText);
+  } catch (problem) {
+    if (problem instanceof TooMuchInFile) throw problem;
     return {
       source: "1password_1pux",
       sourceLabel: "1Password",
@@ -253,6 +309,7 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
   const accounts = Array.isArray(parsed.accounts) ? parsed.accounts : [];
   if (accounts.length === 0) warnings.push(`"${fileName}" doesn't have a 1Password account in it.`);
   const items: VaultItem[] = [];
+  let seen = 0;
   let skippedNonLogins = 0;
   let skippedArchived = 0;
   let loginsWithExtras = 0;
@@ -269,6 +326,8 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
       const vaultName = asStr(attrs?.name).trim() || "1Password";
       const rawItems = Array.isArray(vObj.items) ? vObj.items : [];
 
+      seen += rawItems.length;
+      checkCount(seen);
       for (const itemRaw of rawItems) {
         if (!itemRaw || typeof itemRaw !== "object") continue;
         const raw = itemRaw as Record<string, unknown>;
@@ -287,13 +346,15 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
           ? (details.loginFields as Record<string, unknown>[]).filter((f) => f && typeof f === "object")
           : [];
 
-        const username =
-          asStr(loginFields.find((f) => f.designation === "username")?.value) ||
-          asStr(loginFields.find((f) => /user|email/i.test(asStr(f.name)))?.value);
         const rawPw =
           loginFields.find((f) => f.designation === "password")?.value ??
-          loginFields.find((f) => /pass/i.test(asStr(f.name)))?.value;
+          loginFields.find((f) => PASSWORD_BOX.test(asStr(f.name)))?.value;
         const password = typeof rawPw === "string" && rawPw !== "" ? rawPw : undefined;
+        const secrets = new Set([password ?? "", ...loginFields.filter(holdsSecret).map((f) => asStr(f.value))].map((text) => text.trim()));
+        const guesses = loginFields.filter((f) => couldBeUsername(f, password) && !secrets.has(asStr(f.value).trim()));
+        const username =
+          asStr(loginFields.find((f) => f.designation === "username")?.value) ||
+          asStr((guesses.find(isTyped) ?? guesses[0])?.value);
 
         let totp: string | undefined;
         const sections = Array.isArray(details?.sections) ? (details.sections as unknown[]) : [];
@@ -336,6 +397,7 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
           sourceLabel: "1Password",
           sourceFileName: fileName,
           title,
+          ...(name !== title ? { sourceTitle: name } : {}),
           url: primaryUrl,
           canonicalDomain,
           username,
@@ -376,5 +438,6 @@ export async function parseOnePassword1pux(bytes: Uint8Array, fileName: string):
     fileName,
     items,
     warnings,
+    textSize,
   };
 }

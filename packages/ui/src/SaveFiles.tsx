@@ -43,21 +43,25 @@ export function SaveFiles({ isSample, items, classified, decisions, counts, fold
   const name = isSample ? "keytidy-example" : "keytidy";
   const kept = counts.total - counts.bin;
 
-  const save = (file: string, content: string, mime: string, say: string) => {
-    setNotice(say);
-    triggerDownload(`${name}-${file}`, content, `${mime};charset=utf-8`);
+  const save = (file: string, mime: string, make: () => { content: string; say?: string }) => {
+    try {
+      const { content, say = "Saved. Have a look in your Downloads." } = make();
+      triggerDownload(`${name}-${file}`, content, `${mime};charset=utf-8`);
+      setNotice(say);
+    } catch {
+      setNotice("That file didn’t save. There could be too much in it for your browser. Nothing you dropped in has changed.");
+    }
   };
-  const saveCsv = (format: "apple" | "chrome") => {
-    const out = exportCleanCsv(items, decisions, format);
-    save(
-      format === "apple" ? "apple-passwords-clean.csv" : "chrome-clean.csv",
-      out.csv,
-      "text/csv",
-      out.skippedTotpWarning
-        ? "Saved, but Chrome’s file can’t hold 2FA codes, so they’ve been left out. Use the Apple or Bitwarden file if you need them."
-        : "Saved. Have a look in your Downloads.",
-    );
-  };
+  const saveCsv = (format: "apple" | "chrome") =>
+    save(format === "apple" ? "apple-passwords-clean.csv" : "chrome-clean.csv", "text/csv", () => {
+      const out = exportCleanCsv(items, decisions, format);
+      return {
+        content: out.csv,
+        say: out.skippedTotpWarning
+          ? "Saved, but Chrome’s file can’t hold 2FA codes, so they’ve been left out. Use the Apple or Bitwarden file if you need them."
+          : undefined,
+      };
+    });
 
   return (
     <div className="kt-save" id="kt-save">
@@ -111,12 +115,9 @@ export function SaveFiles({ isSample, items, classified, decisions, counts, fold
               type="button"
               className="kt-btn"
               onClick={() =>
-                save(
-                  "accounts-to-close.html",
-                  exportCloseFirstChecklistHtml(classified, decisions).html,
-                  "text/html",
-                  "Saved. Have a look in your Downloads.",
-                )
+                save("accounts-to-close.html", "text/html", () => ({
+                  content: exportCloseFirstChecklistHtml(classified, decisions).html,
+                }))
               }
             >
               Save the checklist
@@ -159,12 +160,9 @@ export function SaveFiles({ isSample, items, classified, decisions, counts, fold
             type="button"
             className="kt-btn"
             onClick={() =>
-              save(
-                "bitwarden-clean.json",
-                exportBitwardenJson(items, decisions, folders, otherItems, collections).json,
-                "application/json",
-                "Saved. Have a look in your Downloads.",
-              )
+              save("bitwarden-clean.json", "application/json", () => ({
+                content: exportBitwardenJson(items, decisions, folders, otherItems, collections).json,
+              }))
             }
           >
             Save for Bitwarden
@@ -190,15 +188,12 @@ export function SaveFiles({ isSample, items, classified, decisions, counts, fold
         <button
           type="button"
           className="kt-btn"
-          onClick={() => {
-            const out = exportOnePasswordCliScript(items, decisions);
-            save(
-              "1password-cleanup.sh",
-              out.script,
-              "text/x-shellscript",
-              out.leftOut.length > 0 ? `Saved. ${out.leftOut.join(" ")}` : "Saved. Have a look in your Downloads.",
-            );
-          }}
+          onClick={() =>
+            save("1password-cleanup.sh", "text/x-shellscript", () => {
+              const out = exportOnePasswordCliScript(items, decisions);
+              return { content: out.script, say: out.leftOut.length > 0 ? `Saved. ${out.leftOut.join(" ")}` : undefined };
+            })
+          }
         >
           Save the 1Password script
         </button>
