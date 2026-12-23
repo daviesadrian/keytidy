@@ -26,6 +26,7 @@ setDefaultTimeout(120_000);
 
 const MANY = 20_000;
 const LONG = 1 << 20;
+const WIDE = 3999; // the most rows a .csv can have under its headings when it has 500 columns
 const HEAD = "name,url,username,password,note\n";
 const load = (name: string, text: string) => parseVaultFile({ name, bytes: new TextEncoder().encode(text) });
 const list = <T,>(count: number, make: (i: number) => T) => Array.from({ length: count }, (_, i) => make(i));
@@ -154,8 +155,8 @@ describe("a nasty file can't freeze the page", () => {
     ["very long names in Chinese, after extra slashes", "a.json", () => bitwarden(2000, (i) => ({ uri: `https:///\\\t/x@${chinese(800, i)}.example` })), 2000],
     ["the longest names there can be in Chinese", "a.json", () => bitwarden(MANY, (i) => ({ uri: `https://${list(4, (k) => chinese(62, i + k * 99)).join(".")}` })), MANY],
     ["hundreds of extra details in every login", "a.json", () => bitwarden(MANY, (i) => ({ fields: [...list(300, (n) => n), `u${i}`] })), MANY],
-    ["as many columns as it takes", "a.csv", () => `password,${list(499, (i) => `x${i}`).join(",")}\n${`pw${",y".repeat(499)}\n`.repeat(MANY)}`, MANY],
-    ["as many note columns as it takes", "a.csv", () => `password${",note".repeat(499)}\n${`pw${",y".repeat(499)}\n`.repeat(MANY)}`, MANY],
+    ["as many columns as it takes", "a.csv", () => `password,${list(499, (i) => `x${i}`).join(",")}\n${`pw${",y".repeat(499)}\n`.repeat(WIDE)}`, WIDE],
+    ["as many note columns as it takes", "a.csv", () => `password${",note".repeat(499)}\n${`pw${",y".repeat(499)}\n`.repeat(WIDE)}`, WIDE],
     ["millions of gaps in an address", "a.csv", () => `${HEAD}a,${"a ".repeat(12 * LONG)},sam,pw,`, 1],
     ["a very long password on a login with thousands of addresses", "a.json", () => bitwarden(2, () => ({ password: "p".repeat(LONG) })).replaceAll('"uris":[', `"uris":[${list(15_000, (i) => `{"uri":"https://s${i}.example"},`).join("")}`), 2],
   ])("%s", async (_, name, make, count) => {
@@ -419,7 +420,7 @@ describe("a nasty file can't freeze the page", () => {
   test.each<[string, string, () => string]>([
     ["too many rows", "a.csv", () => HEAD + "a,https://shop.example,sam,pw,\n".repeat(MANY + 1)],
     ["too many columns", "a.csv", () => `password${",x".repeat(LONG)}\npw${",".repeat(LONG)}`],
-    ["columns that would fill the notes", "a.csv", () => `password${",username".repeat(499)}\n${list(6000, (i) => `pw,${list(499, (n) => (i * 499 + n).toString(36)).join(",")}\n`).join("")}`],
+    ["too many boxes altogether", "a.csv", () => `password${",username".repeat(499)}\n${list(WIDE + 1, (i) => `pw,${list(499, (n) => (i * 499 + n).toString(36)).join(",")}\n`).join("")}`],
     ["too many logins", "a.json", () => bitwarden(MANY + 1, () => ({}))],
     ["too many folders", "a.json", () => bitwarden(1, () => ({}), { folders: list(MANY + 1, (i) => ({ id: `f${i}`, name: `F${i}` })) })],
     ["too many 1Password logins", "a.1pux", () => onePassword(MANY + 1, (i) => `u${i}`)],

@@ -1,7 +1,7 @@
 import type { ImportSource, ParseResult, VaultItem } from "../types";
 import { clip, extractEmailDomain, getCanonicalDomain } from "../utils/domain";
 import { distinct, keyOf, stableItemId } from "../utils/hash";
-import { checkCount, MOST_COLUMNS, MOST_LOGINS, MOST_NOTES, once } from "../utils/limits";
+import { checkCount, MOST_CELLS, MOST_COLUMNS, MOST_LOGINS, once } from "../utils/limits";
 
 /**
  * Pure RFC-4180 CSV parser handling UTF-8 BOM, CRLF/LF line endings,
@@ -20,6 +20,7 @@ export function parseCsvRows(rawText: string): string[][] {
 function readRows(rawText: string, separator: string, mostRows = Infinity): { rows: string[][]; brokenQuote: boolean } {
   const text = rawText.replace(/^\uFEFF/, "");
   const rows: string[][] = [];
+  let cells = 0;
   let row: string[] = [];
   let field = "";
   let from = 0; // where the part of the cell that isn't in `field` yet starts
@@ -40,8 +41,12 @@ function readRows(rawText: string, separator: string, mostRows = Infinity): { ro
     field = "";
   };
   const endRow = () => {
-    if (filled) rows.push(row);
+    if (filled) {
+      rows.push(row);
+      cells += row.length;
+    }
     checkCount(rows.length, MOST_LOGINS + 1);
+    checkCount(cells, MOST_CELLS);
     row = [];
     filled = false;
   };
@@ -221,7 +226,6 @@ export function parseCsvExport(rawText: string, fileName: string): ParseResult {
   let skippedNonLogins = 0;
   let noPassword = 0;
   let coded = 0;
-  let written = 0; // letters in the notes so far
 
   for (let i = 1; i < rows.length; i++) {
     const row = rows[i]!;
@@ -264,7 +268,6 @@ export function parseCsvExport(rawText: string, fileName: string): ParseResult {
     ]
       .filter(Boolean)
       .join("\n");
-    checkCount((written += fullNotes.length), MOST_NOTES);
     for (const at of lost) unread.add(at);
     if (/&(amp|lt|gt|quot|#0?39);/i.test(`${username} ${password ?? ""}`)) coded++;
 
