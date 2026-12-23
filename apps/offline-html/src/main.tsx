@@ -36,14 +36,20 @@ function OfflineShell() {
             Keytidy finds the copies and the junk, you choose what stays, and you get a clean file to put back. It works on this
             computer with the Wi-Fi off, and nothing is sent anywhere.
           </p>
-          <p>Make a backup in your password app before you start. If you’d like a practice go, press Made up example.</p>
+          <p>If you’d like a practice go, press Made up example.</p>
         </section>
 
         <KeytidyBoard initialMode="local" standaloneOffline={true} />
       </main>
 
       <footer className="kt-offline-footer">
-        <span>Made by Campfire Labs Ltd. Free under the MIT licence, and you use it at your own risk.</span>
+        <span>
+          Made by{" "}
+          <a href="https://campfirelabs.co.uk/" target="_blank" rel="noopener noreferrer">
+            Campfire Labs
+          </a>
+          , who build apps and websites. Free under the MIT licence, and you use it at your own risk.
+        </span>
         <a href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer">
           Guides and code on GitHub
         </a>

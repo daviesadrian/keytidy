@@ -604,6 +604,10 @@ export default function KeytidyBoard({ initialMode = "sample", standaloneOffline
                   </button>
                 ))}
             </div>
+            <p className="kt-quiet">
+              Keytidy is free and new, and you use it at your own risk. Make a backup first, and don’t delete anything until
+              you’ve checked your clean file works.
+            </p>
           </div>
 
           {onHoldCount > 0 && (
